@@ -42,7 +42,7 @@ document.querySelector("#app").innerHTML = `
     <div id="net-bigcode" hidden></div>
     <small id="net-status" role="status">Not connected</small>
     <button id="net-leave" hidden>Cancel</button>
-    <button id="net-solo" class="link">Practice alone</button>
+    <button id="net-solo">Practice alone</button>
 
     <div class="auth-row">
       <div id="auth-who" hidden><img id="auth-pfp" alt="" width="40" height="40"><span id="auth-name"></span></div>
@@ -50,6 +50,17 @@ document.querySelector("#app").innerHTML = `
       <button id="auth-btn">Sign in with Hack Club</button>
       <small id="auth-status" role="status"></small>
     </div>
+  </div>
+</div>
+<div id="gameover" role="dialog" aria-label="Game over" hidden>
+  <div class="menu-card">
+    <div class="menu-title" id="go-title">GAME OVER</div>
+    <div id="go-scores"></div>
+    <div class="host-row">
+      <button id="go-again" class="primary">Play again</button>
+    </div>
+    <small id="go-status" role="status"></small>
+    <button id="go-home">Home</button>
   </div>
 </div>
 <div id="locker" role="dialog" aria-label="Mystery boxes and skins" hidden>
@@ -373,6 +384,29 @@ $("#net-solo").addEventListener("click", () => {
 net.events.addEventListener("rtt", (e) => {
   rtt = rtt === null ? e.detail : rtt * 0.7 + e.detail * 0.3;
   renderNet();
+});
+window.addEventListener("bounce:over", ({ detail }) => {
+  $("#go-title").textContent = detail.title;
+  $("#go-scores").textContent = detail.lines.join("\n");
+  $("#go-again").disabled = false;
+  $("#go-status").textContent = "";
+  $("#gameover").hidden = false;
+});
+window.addEventListener("bounce:again-state", ({ detail }) => {
+  $("#go-again").disabled = detail.pressed;
+  $("#go-status").textContent = detail.waiting > 0 ? `Waiting for ${detail.waiting} more\u2026` : "";
+});
+window.addEventListener("bounce:matchstart", () => {
+  $("#gameover").hidden = true;
+});
+$("#go-again").addEventListener("click", () => window.dispatchEvent(new Event("bounce:again")));
+$("#go-home").addEventListener("click", () => {
+  const wasOnline = net.state === "connected";
+  $("#gameover").hidden = true;
+  menuOpen = true;
+  renderNet();
+  if (wasOnline) net.leave();
+  else window.dispatchEvent(new Event("bounce:restart"));
 });
 $("#net-quick2").addEventListener("click", () => net.quick(2));
 $("#net-quick4").addEventListener("click", () => net.quick(4));
@@ -948,7 +982,7 @@ function lbRow(entry, mine) {
   rank.className = "lb-rank";
   faces.className = "lb-faces";
   name.className = "lb-name";
-  score.textContent = entry.rally;
+  score.textContent = entry.score;
   const names = [...entry.members];
   name.textContent = teamLabel(names);
   entry.members.forEach((id, i) => {
@@ -986,7 +1020,7 @@ async function refreshLeaderboard() {
     const rows = entries.map((e) => lbRow(e, e.members.includes(mineId)));
     $("#lb-list").replaceChildren(...rows);
     const outside = me && !entries.some((e) => e.members.includes(mineId));
-    $("#lb-status").textContent = !entries.length ? "No scores yet. Be the first." : outside ? `You: #${me.rank} \xB7 ${me.rally}` : "";
+    $("#lb-status").textContent = !entries.length ? "No scores yet. Be the first." : outside ? `You: #${me.rank} \xB7 ${me.score}` : "";
   } catch {
     lbLast = 0;
     $("#lb-status").textContent = "Could not load the leaderboard.";
@@ -1040,16 +1074,21 @@ function flushBest(keepalive = false) {
   if (!auth.signedIn) return;
   for (const [key, pending] of pendingBest) {
     pendingBest.delete(key);
-    const { mode, rally } = pending;
-    const body = { mode, rally, ...mode > 1 && { team: pending.team ?? currentTeam() } };
+    const { mode, score } = pending;
+    const body = { mode, score, ...mode > 1 && { team: pending.team ?? currentTeam() } };
     auth.api("/api/score", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), keepalive }).then(staleLeaderboard, () => {
       if (!pendingBest.has(key)) pendingBest.set(key, pending);
     });
   }
 }
-window.addEventListener("bounce:best", ({ detail: { mode, rally } }) => {
+window.addEventListener("bounce:matchend", ({ detail: { mode, scores } }) => {
+  const seats = mode === 1 ? [0] : [...new Set([net.index, ...teammates.keys()])];
+  const score = seats.reduce((sum, seat) => sum + (scores[seat] ?? 0), 0);
+  if (score <= loadBest(mode)) return;
+  saveBest(mode, score);
+  window.dispatchEvent(new CustomEvent("bounce:setbest", { detail: { mode, score } }));
   const team = mode > 1 && auth.signedIn ? currentTeam() : null;
-  pendingBest.set(`${mode}:${team ?? ""}`, { mode, rally, team });
+  pendingBest.set(`${mode}:${team ?? ""}`, { mode, score, team });
   if (!auth.signedIn) return;
   clearTimeout(flushTimer);
   flushTimer = setTimeout(flushBest, 2e3);
@@ -1107,8 +1146,8 @@ async function syncBest() {
       const remote = bests[mode] ?? 0, local = loadBest(mode);
       if (remote > local) {
         saveBest(mode, remote);
-        window.dispatchEvent(new CustomEvent("bounce:setbest", { detail: { mode, rally: remote } }));
-      } else if (local > remote && mode === 1) pendingBest.set("1:", { mode, rally: local, team: null });
+        window.dispatchEvent(new CustomEvent("bounce:setbest", { detail: { mode, score: remote } }));
+      } else if (local > remote && mode === 1) pendingBest.set("1:", { mode, score: local, team: null });
     }
     flushBest();
   } catch {

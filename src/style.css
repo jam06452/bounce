@@ -333,7 +333,8 @@ main {
   z-index: 7;
 }
 
-#menu {
+#menu,
+#gameover {
   position: fixed;
   inset: 0;
   z-index: 5;
@@ -344,8 +345,17 @@ main {
   backdrop-filter: blur(6px);
 }
 
-#menu[hidden] {
+#menu[hidden],
+#gameover[hidden] {
   display: none;
+}
+
+#go-scores {
+  font: 18px var(--font);
+  color: #f6ead8;
+  white-space: pre-line;
+  margin: -16px 0 28px;
+  letter-spacing: 1px;
 }
 
 .menu-card {

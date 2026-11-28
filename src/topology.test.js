@@ -61,3 +61,10 @@ test("predictExit: no hit when gravity pulls back, edge not an exit, or too far 
   assert.equal(predictExit({ x: 600, y: 300 }, { x: 500, y: 0 }, 300, 18, 1280, 720, ["top"]), null);
   assert.equal(predictExit({ x: 600, y: 300 }, { x: 0, y: -500 }, 300, 18, 1280, 720, ["top"], 100), null);
 });
+test("eliminated seats are skipped: the edge becomes a wall", () => {
+  const alive = (seat) => seat !== 1;
+  assert.equal(exitTarget(2, 0, "top", alive), null);
+  assert.equal(exitTarget(4, 0, "left", alive), null);
+  assert.equal(exitTarget(4, 0, "top", alive), 2);
+  assert.equal(exitTarget(4, 0, "left"), 1);
+});

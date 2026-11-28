@@ -11,6 +11,7 @@ import woosh1Url from "../assets/audio/Woosh1.wav";
 import woosh2Url from "../assets/audio/Woosh2.wav";
 import woosh3Url from "../assets/audio/Woosh3.wav";
 import { exitTarget, entryState, predictExit } from "./topology.js";
+import { LIVES, COUNTDOWN_MS, freshRoster, isAlive, isMatchOver, winnerSeat } from "./match.js";
 import { skinById, MILESTONES, MAX_PENDING_BONUS } from "./skins.js";
 import { volume as vol, volumeEvents, caseOpen } from "./volume.js";
 const WIDTH = 800, HEIGHT = 450;
@@ -20,9 +21,9 @@ const MAX_STEP = 6;
 const CATCH_ARC = Math.PI * 1.15;
 const CATCH_SPEED = 24;
 const SEGMENTS = 32;
-const BALL = { radius: 18, gravity: 700, onlineGravity: 300, wallBounce: 0.85, paddleBounce: 0.9, maxSpeed: 1400, bounceDamping: 0.9, returnBoost: 1.12, heatReturns: 8, trailMax: 28 };
+const BALL = { radius: 18, gravity: 700, onlineGravity: 300, wallBounce: 0.85, paddleBounce: 0.9, maxSpeed: 1400, bounceDamping: 0.9, returnBoost: 1.05, heatReturns: 8, trailMax: 28 };
 export const MODES = [1, 2, 4];
-const bestKey = (mode) => mode === 1 ? "bounce.bestRally" : `bounce.bestRally.${mode}`;
+const bestKey = (mode) => mode === 1 ? "bounce.bestScore" : `bounce.bestScore.${mode}`;
 export const loadBest = (mode) => {
   try {
     return Math.max(0, parseInt(localStorage.getItem(bestKey(mode)), 10) || 0);
@@ -117,7 +118,14 @@ class CourtScene extends Phaser.Scene {
     this.mode = 1;
     this.best = loadBest(1);
     this.hud = this.add.text(WIDTH - 14, 10, "", { fontFamily: "monospace", fontSize: "16px", color: "#ffffff", align: "right", stroke: "#000000", strokeThickness: 3, resolution: RES }).setOrigin(1, 0).setDepth(20);
-    this.hudKey = "";
+    this.hudText = "";
+    this.banner = this.add.text(WIDTH / 2, HEIGHT / 2, "", { fontFamily: "monospace", fontSize: "34px", color: "#ffffff", align: "center", stroke: "#000000", strokeThickness: 6, resolution: RES }).setOrigin(0.5).setDepth(30);
+    this.phase = "idle";
+    this.phaseAt = 0;
+    this.online = false;
+    this.seat = 0;
+    this.roster = freshRoster(1);
+    this.onFloor = false;
     this.warningGraphics = this.add.graphics().setDepth(10);
     this.trailGraphics = this.add.graphics();
     this.trail = [];
@@ -133,11 +141,11 @@ class CourtScene extends Phaser.Scene {
     this.lastPaddle = null;
     this.incoming = null;
     this.warned = null;
-    this.launch();
-    this.input.on("pointerdown", () => {
-      if (this.hasBall) this.launch();
-    });
-    this.onRestart = () => this.launch();
+    this.startMatch();
+    this.onRestart = () => this.startMatch();
+    this.onAgain = () => this.playAgain();
+    window.addEventListener("bounce:again", this.onAgain);
+    this.events.once("shutdown", () => window.removeEventListener("bounce:again", this.onAgain));
     window.addEventListener("bounce:restart", this.onRestart);
     this.events.once("shutdown", () => window.removeEventListener("bounce:restart", this.onRestart));
     this.wasOnline = false;
@@ -145,15 +153,14 @@ class CourtScene extends Phaser.Scene {
       const online = net.state === "connected";
       if (online === this.wasOnline) return;
       this.wasOnline = online;
-      this.mode = currentMode();
-      this.best = loadBest(this.mode);
-      if (!online) this.launch();
-      else if (net.index === 0) this.launch();
-      else this.setHasBall(false);
+      this.startMatch();
     };
     this.onNetMessage = (e) => {
       const m = e.detail.data;
-      if (e.detail.channel !== "events" || this.hasBall) return;
+      if (e.detail.channel !== "events") return;
+      if (m?.t === "roster") return this.onRoster(e.detail.from, m);
+      if (m?.t === "again") return this.onAgainFrom(e.detail.from);
+      if (this.hasBall || this.phase !== "play") return;
       if (m?.t === "incoming" && m.cancel === true) {
         this.incoming = null;
         return;
@@ -172,6 +179,7 @@ class CourtScene extends Phaser.Scene {
       this.held = false;
       this.ball.setPosition(entry.x, entry.y);
       this.velocity = { x: entry.vx, y: entry.vy };
+      this.onFloor = false;
       this.hitSinceReceive = false;
       const incoming = Number.isFinite(m.rally) ? Phaser.Math.Clamp(Math.floor(m.rally), 0, 99) : 0;
       if (incoming < this.rally) this.endRally();
@@ -199,7 +207,7 @@ class CourtScene extends Phaser.Scene {
     };
     window.addEventListener("handinput", this.onHand);
     this.onSetBest = (e) => {
-      if (e.detail.mode === this.mode) this.best = Math.max(this.best, e.detail.rally);
+      if (e.detail.mode === this.mode) this.best = Math.max(this.best, e.detail.score);
     };
     window.addEventListener("bounce:setbest", this.onSetBest);
     if (import.meta.env.DEV) {
@@ -221,6 +229,99 @@ class CourtScene extends Phaser.Scene {
       window.removeEventListener("bounce:setbest", this.onSetBest);
     });
   }
+  me() {
+    return this.roster[this.seat];
+  }
+  exitTo(edge) {
+    return exitTarget(net.size, net.index, edge, (seat) => isAlive(this.roster, seat));
+  }
+  startMatch() {
+    this.mode = currentMode();
+    this.best = loadBest(this.mode);
+    this.online = this.mode > 1;
+    this.seat = this.online ? net.index : 0;
+    this.roster = freshRoster(this.online ? net.size : 1);
+    this.again = new Set();
+    this.held = false;
+    this.incoming = null;
+    this.warned = null;
+    this.endRally();
+    this.setHasBall(false);
+    this.broadcastRoster();
+    window.dispatchEvent(new Event("bounce:matchstart"));
+    if (!this.online && menuOpen) {
+      this.phase = "attract";
+      this.launch();
+      return;
+    }
+    this.phase = "countdown";
+    this.phaseAt = performance.now() + COUNTDOWN_MS;
+  }
+  playAgain() {
+    if (this.phase !== "over") return;
+    if (!this.online) return this.startMatch();
+    if (this.again.has(this.seat)) return;
+    this.again.add(this.seat);
+    net.send("events", { t: "again" });
+    this.maybeRestart();
+  }
+  onAgainFrom(from) {
+    if (!this.roster[from]) return;
+    this.again.add(from);
+    this.maybeRestart();
+  }
+  maybeRestart() {
+    if (this.phase !== "over") return;
+    if (!this.online) return;
+    if (this.again.size >= this.roster.length) return this.startMatch();
+    window.dispatchEvent(new CustomEvent("bounce:again-state", { detail: { pressed: this.again.has(this.seat), waiting: this.roster.length - this.again.size } }));
+  }
+  beginPlay() {
+    this.phase = "play";
+    if (!this.online || this.seat === 0) this.launch();
+  }
+  endMatch() {
+    this.phase = "over";
+    this.held = false;
+    this.setHasBall(false);
+    this.endRally();
+    this.banner.setText("");
+    const solo = this.roster.length === 1, winner = winnerSeat(this.roster);
+    const title = solo ? "GAME OVER" : winner === null ? "DRAW" : `P${winner + 1} WINS`;
+    const lines = solo ? [`SCORE ${this.me().score}`] : this.roster.map((p, i) => `P${i + 1}${i === this.seat ? " (you)" : ""}   ${p.score} pts`);
+    window.dispatchEvent(new CustomEvent("bounce:over", { detail: { title, lines } }));
+    window.dispatchEvent(new CustomEvent("bounce:matchend", { detail: { mode: this.mode, scores: this.roster.map((p) => p.score) } }));
+    this.maybeRestart();
+  }
+  checkMatchOver() {
+    if (this.phase === "play" && isMatchOver(this.roster)) this.endMatch();
+  }
+  loseLife() {
+    const me = this.me();
+    if (this.phase !== "play" || me.out) return;
+    me.lives = Math.max(0, me.lives - 1);
+    if (me.lives === 0) me.out = true;
+    this.broadcastRoster();
+    this.checkMatchOver();
+  }
+  broadcastRoster() {
+    const me = this.me();
+    if (this.online && me) net.send("events", { t: "roster", score: me.score, lives: me.lives, out: me.out });
+  }
+  onRoster(from, m) {
+    const p = this.roster[from];
+    if (!p || from === this.seat || !Number.isInteger(m.score) || !Number.isInteger(m.lives) || typeof m.out !== "boolean") return;
+    p.score = Math.max(0, m.score);
+    p.lives = Phaser.Math.Clamp(m.lives, 0, LIVES);
+    p.out = m.out;
+    this.checkMatchOver();
+  }
+  updateBanner(now) {
+    let text = "";
+    if (this.phase === "countdown") text = String(Math.max(1, Math.ceil((this.phaseAt - now) / 1000)));
+    else if (this.phase === "play" && this.me().out) text = "OUT";
+    if (this.phase !== "over" && this.banner.text !== text) this.banner.setText(text);
+  }
   setHasBall(has) {
     this.hasBall = has;
     this.ball.setVisible(has);
@@ -229,6 +330,7 @@ class CourtScene extends Phaser.Scene {
   }
   launch() {
     this.held = false;
+    this.onFloor = false;
     this.ball.setPosition(WIDTH / 2, HEIGHT * 0.25);
     this.endRally();
     if (pendingBonus && !menuOpen && claimBonus) {
@@ -247,7 +349,7 @@ class CourtScene extends Phaser.Scene {
   }
   passBall(edge) {
     const { ball, velocity: v } = this;
-    const to = net.state === "connected" ? exitTarget(net.size, net.index, edge) : null;
+    const to = net.state === "connected" ? this.exitTo(edge) : null;
     if (to === null) return false;
     const message = { t: "ball", edge, x: ball.x / WIDTH, y: ball.y / HEIGHT, vx: v.x, vy: v.y, rally: this.rally };
     if (!net.send("events", message, to)) return false;
@@ -257,6 +359,11 @@ class CourtScene extends Phaser.Scene {
   }
   update(_time, delta) {
     const dt = Math.min(delta, 33) / 1e3;
+    const clock = performance.now();
+    if (!this.online && menuOpen && this.phase !== "attract") this.startMatch();
+    else if (this.phase === "attract" && !menuOpen) this.startMatch();
+    if (this.phase === "countdown" && clock >= this.phaseAt) this.beginPlay();
+    this.updateBanner(clock);
     this.drawTrail(dt);
     this.updateHud();
     this.paddle.clear();
@@ -307,17 +414,17 @@ class CourtScene extends Phaser.Scene {
     this.stepBall(dt, { world, prev, cup: { x: mid.x, y: mid.y - rest } });
   }
   updateHud() {
-    if (this.rally > this.best) {
-      this.best = this.rally;
-      saveBest(this.mode, this.best);
-      window.dispatchEvent(new CustomEvent("bounce:best", { detail: { mode: this.mode, rally: this.best } }));
-    }
-    const key = `${this.rally}/${this.best}`;
-    if (key === this.hudKey) return;
-    this.hudKey = key;
-    this.hud.setText(`RALLY ${this.rally}
-BEST ${this.best}`);
-    this.hud.setColor(this.rally > 0 && this.rally >= this.best ? "#ffd24d" : "#ffffff");
+    this.hud.setVisible(this.phase !== "attract");
+    const me = this.me();
+    const lines = [`RALLY ${this.rally}`, `BEST ${this.best}`];
+    if (this.roster.length === 1) lines.push(`SCORE ${me.score}  LIVES ${me.lives}`);
+    else this.roster.forEach((p, i) => lines.push(`P${i + 1}${i === this.seat ? " you" : ""}  ${p.out ? "OUT" : `${p.score} pts  ${p.lives} lives`}`));
+    const text = lines.join("\n");
+    if (text === this.hudText) return;
+    this.hudText = text;
+    this.hud.setText(text);
+    const total = this.roster.reduce((sum, p) => sum + p.score, 0);
+    this.hud.setColor(total > 0 && total >= this.best ? "#ffd24d" : "#ffffff");
   }
   drawIncoming(now) {
     const warning = this.incoming;
@@ -402,7 +509,7 @@ BEST ${this.best}`);
       clear();
       return;
     }
-    const exits = ["left", "right", "top"].filter((e) => exitTarget(net.size, net.index, e) !== null);
+    const exits = ["left", "right", "top"].filter((e) => this.exitTo(e) !== null);
     const gravity = BALL.onlineGravity;
     const hit = predictExit(this.ball, this.velocity, gravity, BALL.radius, WIDTH, HEIGHT, exits, WARN_LEAD_MS);
     if (!hit) {
@@ -412,7 +519,7 @@ BEST ${this.best}`);
     const now = performance.now(), arrival = now + hit.ms;
     const last = this.warned;
     if (last && last.edge === hit.edge && Math.abs(last.arrival - arrival) < 120 && Math.abs(last.coord - hit.coord) < 40) return;
-    this.warnTo = exitTarget(net.size, net.index, hit.edge);
+    this.warnTo = this.exitTo(hit.edge);
     const entryEdge = hit.edge === "left" ? "right" : hit.edge === "right" ? "left" : "top";
     const clamped = Phaser.Math.Clamp(hit.coord, 0, hit.edge === "top" ? WIDTH : HEIGHT);
     const message = { t: "incoming", edge: entryEdge, x: hit.edge === "top" ? 1 - clamped / WIDTH : 0, y: hit.edge === "top" ? 0 : clamped / HEIGHT, ms: hit.ms };
@@ -445,6 +552,7 @@ BEST ${this.best}`);
   }
   bounceOffWalls() {
     const ball = this.ball, v = this.velocity, r = BALL.radius;
+    if (ball.y < HEIGHT - r - 8) this.onFloor = false;
     if (ball.x < r) {
       if (v.x < 0 && this.passBall("left")) return;
       ball.x = r;
@@ -467,16 +575,23 @@ BEST ${this.best}`);
       ball.y = HEIGHT - r;
       v.y = -Math.abs(v.y) * BALL.wallBounce;
       this.dampenBallSpeed();
-      this.endRally();
+      if (!this.onFloor) {
+        this.onFloor = true;
+        this.endRally();
+        this.loseLife();
+      }
       if (Math.abs(v.y) < 40) v.y = 0;
     }
   }
   registerReturn() {
+    if (this.phase !== "play") return;
     if (net.state === "connected") {
       if (this.hitSinceReceive) return;
       this.hitSinceReceive = true;
     }
     this.addRally(1);
+    this.me().score++;
+    this.broadcastRoster();
     this.velocity.x *= BALL.returnBoost;
     this.velocity.y *= BALL.returnBoost;
     this.ballPulse = 1;

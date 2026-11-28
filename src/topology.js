@@ -1,4 +1,4 @@
-export function exitTarget(size, seat, edge) {
+function neighbour(size, seat, edge) {
   if (size === 2) return edge === "top" ? 1 - seat : null;
   if (size === 4) {
     if (edge === "left") return (seat + 1) % 4;
@@ -6,6 +6,10 @@ export function exitTarget(size, seat, edge) {
     if (edge === "top") return (seat + 2) % 4;
   }
   return null;
+}
+export function exitTarget(size, seat, edge, alive = () => true) {
+  const to = neighbour(size, seat, edge);
+  return to !== null && alive(to) ? to : null;
 }
 export function entryState(m, width, height, radius) {
   const inset = radius + 1;

@@ -120,7 +120,7 @@ async function me(request, env) {
   const [boxes, skins, scores, history] = await env.DB.batch([
     env.DB.prepare("SELECT id, threshold FROM box_awards WHERE user_id = ? AND opened_at IS NULL ORDER BY threshold, id").bind(user.id),
     env.DB.prepare("SELECT skin_id, seen FROM inventory WHERE user_id = ? ORDER BY acquired_at").bind(user.id),
-    env.DB.prepare("SELECT mode, best_rally FROM scores WHERE user_id = ?").bind(user.id),
+    env.DB.prepare("SELECT mode, best_score FROM scores WHERE user_id = ?").bind(user.id),
     env.DB.prepare("SELECT threshold, skin_id, duplicate, opened_at FROM box_awards WHERE user_id = ? AND opened_at IS NOT NULL ORDER BY opened_at DESC, id DESC LIMIT ?").bind(user.id, HISTORY_SIZE)
   ]);
   const known = skins.results.filter((r) => skinById(r.skin_id));
@@ -130,7 +130,7 @@ async function me(request, env) {
   return json(request, env, {
     slackId: user.slack_id,
     equipped,
-    bests: Object.fromEntries(scores.results.map((r) => [r.mode, r.best_rally])),
+    bests: Object.fromEntries(scores.results.map((r) => [r.mode, r.best_score])),
     boxes: boxes.results.map((r) => ({ id: r.id, threshold: r.threshold, rarity: rarityOf(r.threshold) })),
     skins: owned,
     fresh: known.filter((r) => !r.seen).map((r) => r.skin_id),
@@ -211,7 +211,7 @@ async function equip(request, env) {
   await env.DB.prepare("UPDATE users SET equipped = ? WHERE id = ?").bind(JSON.stringify(equipped), user.id).run();
   return json(request, env, { equipped });
 }
-const MAX_RALLY = 9999;
+const MAX_SCORE = 99999;
 const MIN_EARN_GAP_MS = 10 * 1e3;
 const MODES = [1, 2, 4];
 const BOARD_SIZE = 10;
@@ -222,42 +222,42 @@ async function resolveTeam(env, user, mode, claimed) {
   const { results } = await env.DB.prepare(`SELECT id, slack_id FROM users WHERE slack_id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all();
   return results.length === ids.length ? { key: ids.join(","), users: results } : null;
 }
-const UPSERT_BEST = (table, keys) => `INSERT INTO ${table} (${keys.join(", ")}, best_rally, best_at) VALUES (${keys.map(() => "?").join(", ")}, ?, ?)
+const UPSERT_BEST = (table, keys) => `INSERT INTO ${table} (${keys.join(", ")}, best_score, score_at) VALUES (${keys.map(() => "?").join(", ")}, ?, ?)
   ON CONFLICT (${keys.join(", ")}) DO UPDATE SET
-    best_at = CASE WHEN excluded.best_rally > best_rally THEN excluded.best_at ELSE best_at END,
-    best_rally = MAX(best_rally, excluded.best_rally)
-  RETURNING best_rally, best_at`;
+    score_at = CASE WHEN excluded.best_score > best_score THEN excluded.score_at ELSE score_at END,
+    best_score = MAX(best_score, excluded.best_score)
+  RETURNING best_score, score_at`;
 async function score(request, env, ctx) {
   const user = await authenticate(request, env);
   if (!user) return json(request, env, { error: "unauthorized" }, 401);
   const body = await request.json().catch(() => null);
-  const { rally, mode, team } = body ?? {};
-  if (!MODES.includes(mode) || !Number.isInteger(rally) || rally < 0 || rally > MAX_RALLY) return json(request, env, { error: "bad-score" }, 400);
+  const { score: points, mode, team } = body ?? {};
+  if (!MODES.includes(mode) || !Number.isInteger(points) || points < 0 || points > MAX_SCORE) return json(request, env, { error: "bad-score" }, 400);
   const now = Date.now();
-  const statements = [env.DB.prepare(UPSERT_BEST("scores", ["user_id", "mode"])).bind(user.id, mode, rally, now)];
+  const statements = [env.DB.prepare(UPSERT_BEST("scores", ["user_id", "mode"])).bind(user.id, mode, points, now)];
   let boardKey = user.slack_id;
   if (mode > 1) {
     const resolved = await resolveTeam(env, user, mode, team);
     if (!resolved) return json(request, env, { error: "bad-team" }, 400);
     boardKey = resolved.key;
     statements.push(
-      env.DB.prepare(UPSERT_BEST("teams", ["mode", "team"])).bind(mode, resolved.key, rally, now),
+      env.DB.prepare(UPSERT_BEST("teams", ["mode", "team"])).bind(mode, resolved.key, points, now),
       ...resolved.users.map((u) => env.DB.prepare("INSERT OR IGNORE INTO team_members (mode, team, user_id) VALUES (?, ?, ?)").bind(mode, resolved.key, u.id))
     );
   }
   const results = await env.DB.batch(statements);
   const entry = results[mode === 1 ? 0 : 1].results[0];
-  if (rally > 0 && entry.best_at === now) ctx.waitUntil(refreshIfTop(env, mode, boardKey, entry.best_rally));
-  return json(request, env, { mode, bestRally: results[0].results[0].best_rally });
+  if (points > 0 && entry.score_at === now) ctx.waitUntil(refreshIfTop(env, mode, boardKey, entry.best_score));
+  return json(request, env, { mode, bestScore: results[0].results[0].best_score });
 }
 async function queryBoard(env, mode) {
   const { results } = mode === 1 ? await env.DB.prepare(
-    `SELECT u.slack_id AS team, s.best_rally FROM scores s JOIN users u ON u.id = s.user_id
-       WHERE s.mode = 1 AND s.best_rally > 0 ORDER BY s.best_rally DESC, s.best_at ASC, u.slack_id ASC LIMIT ?`
+    `SELECT u.slack_id AS team, s.best_score FROM scores s JOIN users u ON u.id = s.user_id
+       WHERE s.mode = 1 AND s.best_score > 0 ORDER BY s.best_score DESC, s.score_at ASC, u.slack_id ASC LIMIT ?`
   ).bind(BOARD_SIZE).all() : await env.DB.prepare(
-    "SELECT team, best_rally FROM teams WHERE mode = ? AND best_rally > 0 ORDER BY best_rally DESC, best_at ASC, team ASC LIMIT ?"
+    "SELECT team, best_score FROM teams WHERE mode = ? AND best_score > 0 ORDER BY best_score DESC, score_at ASC, team ASC LIMIT ?"
   ).bind(mode, BOARD_SIZE).all();
-  return results.map((r) => ({ members: r.team.split(","), rally: r.best_rally }));
+  return results.map((r) => ({ members: r.team.split(","), score: r.best_score }));
 }
 async function refreshBoard(env, mode) {
   const entries = await queryBoard(env, mode);
@@ -268,9 +268,9 @@ async function boardEntries(env, mode) {
   const cached = env.BOARD && await env.BOARD.get(`board:${mode}`, { type: "json", cacheTtl: 30 });
   return Array.isArray(cached) ? cached : refreshBoard(env, mode);
 }
-async function refreshIfTop(env, mode, boardKey, rally) {
+async function refreshIfTop(env, mode, boardKey, points) {
   try {
-    const ahead = mode === 1 ? await env.DB.prepare("SELECT COUNT(*) AS n FROM scores s JOIN users u ON u.id = s.user_id WHERE s.mode = 1 AND u.slack_id != ? AND s.best_rally >= ?").bind(boardKey, rally).first() : await env.DB.prepare("SELECT COUNT(*) AS n FROM teams WHERE mode = ? AND team != ? AND best_rally >= ?").bind(mode, boardKey, rally).first();
+    const ahead = mode === 1 ? await env.DB.prepare("SELECT COUNT(*) AS n FROM scores s JOIN users u ON u.id = s.user_id WHERE s.mode = 1 AND u.slack_id != ? AND s.best_score >= ?").bind(boardKey, points).first() : await env.DB.prepare("SELECT COUNT(*) AS n FROM teams WHERE mode = ? AND team != ? AND best_score >= ?").bind(mode, boardKey, points).first();
     if (ahead.n < BOARD_SIZE) await refreshBoard(env, mode);
   } catch (err) {
     console.error("board refresh failed", mode, err?.message);
@@ -292,17 +292,17 @@ async function myRank(request, env, url) {
   const mode = modeParam(url);
   if (!mode) return json(request, env, { error: "bad-mode" }, 400);
   const solo = mode === 1;
-  const mine = solo ? await env.DB.prepare("SELECT ?3 AS team, best_rally, best_at FROM scores WHERE user_id = ?1 AND mode = ?2 AND best_rally > 0").bind(user.id, mode, user.slack_id).first() : await env.DB.prepare(
-    `SELECT t.team, t.best_rally, t.best_at FROM team_members m JOIN teams t ON t.mode = m.mode AND t.team = m.team
-       WHERE m.user_id = ? AND m.mode = ? AND t.best_rally > 0 ORDER BY t.best_rally DESC, t.best_at ASC, t.team ASC LIMIT 1`
+  const mine = solo ? await env.DB.prepare("SELECT ?3 AS team, best_score, score_at FROM scores WHERE user_id = ?1 AND mode = ?2 AND best_score > 0").bind(user.id, mode, user.slack_id).first() : await env.DB.prepare(
+    `SELECT t.team, t.best_score, t.score_at FROM team_members m JOIN teams t ON t.mode = m.mode AND t.team = m.team
+       WHERE m.user_id = ? AND m.mode = ? AND t.best_score > 0 ORDER BY t.best_score DESC, t.score_at ASC, t.team ASC LIMIT 1`
   ).bind(user.id, mode).first();
   if (!mine) return json(request, env, { mode, me: null });
   const ahead = solo ? await env.DB.prepare(
-    `SELECT COUNT(*) AS n FROM scores s JOIN users u ON u.id = s.user_id WHERE s.mode = 1 AND (s.best_rally > ?1 OR (s.best_rally = ?1 AND (s.best_at < ?2 OR (s.best_at = ?2 AND u.slack_id < ?3))))`
-  ).bind(mine.best_rally, mine.best_at, mine.team).first() : await env.DB.prepare(
-    `SELECT COUNT(*) AS n FROM teams WHERE mode = ?1 AND (best_rally > ?2 OR (best_rally = ?2 AND (best_at < ?3 OR (best_at = ?3 AND team < ?4))))`
-  ).bind(mode, mine.best_rally, mine.best_at, mine.team).first();
-  return json(request, env, { mode, me: { rank: ahead.n + 1, members: mine.team.split(","), rally: mine.best_rally } });
+    `SELECT COUNT(*) AS n FROM scores s JOIN users u ON u.id = s.user_id WHERE s.mode = 1 AND (s.best_score > ?1 OR (s.best_score = ?1 AND (s.score_at < ?2 OR (s.score_at = ?2 AND u.slack_id < ?3))))`
+  ).bind(mine.best_score, mine.score_at, mine.team).first() : await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM teams WHERE mode = ?1 AND (best_score > ?2 OR (best_score = ?2 AND (score_at < ?3 OR (score_at = ?3 AND team < ?4))))`
+  ).bind(mode, mine.best_score, mine.score_at, mine.team).first();
+  return json(request, env, { mode, me: { rank: ahead.n + 1, members: mine.team.split(","), score: mine.best_score } });
 }
 async function logout(request, env) {
   const user = await authenticate(request, env);
