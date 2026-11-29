@@ -7,7 +7,8 @@ import goldClipUrl from "../assets/audio/GOLD GOLD GOLD.mp3";
 import neinClipUrl from "../assets/audio/NEIN.mp3";
 import ballUrl from "../assets/textures/ball.png";
 import logUrl from "../assets/textures/log.png";
-import { createGame, loadBest, saveBest, setEquippedSkins, setPendingBonus, setBonusClaimer, setMenuOpen, MODES } from "./game.js";
+import { createGame, loadBest, saveBest, setEquippedSkins, setPendingBonus, setBonusClaimer, setMenuOpen, MODES, HAND_GAIN } from "./game.js";
+import { createMouseInput } from "./mouseInput.js";
 import { SKINS, SLOTS, MILESTONES, RARITIES, skinById } from "./skins.js";
 import { volume, volumeEvents, setVolume, CHANNELS, caseOpen } from "./volume.js";
 import { net } from "./net.js";
@@ -101,7 +102,7 @@ document.querySelector("#app").innerHTML = `
   <small id="lb-status" role="status"></small>
 </aside>
 <div class="workspace closed" id="panel" inert><section class="camera"><video autoplay muted playsinline></video><canvas></canvas><div class="placeholder"><span id="camera-message">Enable your webcam to start.</span><small id="camera-help">Use the Enable webcam button beside this preview.</small></div><span class="badge">LOCAL CAMERA \xB7 MIRRORED</span></section>
-<aside><div class="status" role="status">Camera off</div><h2 id="gesture">No hand</h2><p id="hint">Keep one hand visible, with your palm facing the camera.</p><dl><div><dt>Tracking rate</dt><dd id="fps">\u2014</dd></div><div><dt>Inference time</dt><dd id="latency">\u2014</dd></div><div><dt>Palm position</dt><dd id="position">\u2014</dd></div></dl><button id="start">Enable webcam \u2197</button><button id="stop" disabled>Stop camera</button><button id="fullscreen">Fullscreen \u26F6</button><label><input id="overlay" type="checkbox" checked> Show landmarks</label><div id="vol-sliders"></div></aside></div>
+<aside><div class="status" role="status">Camera off</div><h2 id="gesture">No hand</h2><p id="hint">Keep one hand visible, with your palm facing the camera.</p><dl><div><dt>Tracking rate</dt><dd id="fps">\u2014</dd></div><div><dt>Inference time</dt><dd id="latency">\u2014</dd></div><div><dt>Palm position</dt><dd id="position">\u2014</dd></div></dl><button id="start">Enable webcam \u2197</button><button id="stop" disabled>Stop camera</button><button id="mouse-mode" aria-pressed="false">Play with mouse</button><button id="fullscreen">Fullscreen \u26F6</button><label><input id="overlay" type="checkbox" checked> Show landmarks</label><div id="vol-sliders"></div></aside></div>
 <section class="court" id="court"></section>
 <section class="instructions"><article><b>01 \xB7 MOVE</b><p>Move your hand to position the circular paddle.</p></article><article><b>02 \xB7 CATCH</b><p>Close your hand into a fist.</p></article><article><b>03 \xB7 BOUNCE</b><p>Open your hand and show your palm.</p></article></section><footer>Video stays on this laptop. Everything runs in your browser. Gesture controls are a prototype.</footer></main>`;
 const $ = (s) => document.querySelector(s);
@@ -120,6 +121,25 @@ const status = (message) => {
 function publish(state) {
   window.dispatchEvent(new CustomEvent("handinput", { detail: state }));
 }
+const mouse = createMouseInput({ area: () => game.canvas, publish, gain: HAND_GAIN });
+function syncMouseButton() {
+  const button = $("#mouse-mode");
+  button.textContent = mouse.enabled ? "Stop mouse" : "Play with mouse";
+  button.setAttribute("aria-pressed", String(mouse.enabled));
+}
+$("#mouse-mode").addEventListener("click", () => {
+  if (mouse.enabled) {
+    mouse.stop();
+    setPanel(true);
+    status("Mouse control off. Enable your webcam or use the mouse to play.");
+  } else {
+    stop(); // the mouse replaces the camera while it is on
+    mouse.start();
+    setPanel(false);
+    status("Mouse control on. Move to aim, hold to catch, release to bounce.");
+  }
+  syncMouseButton();
+});
 function reset() {
   fistClosed = false;
   landmarkFilter.reset();
@@ -152,6 +172,10 @@ function stop() {
   $(".placeholder").hidden = false;
 }
 async function start() {
+  if (mouse.enabled) {
+    mouse.stop();
+    syncMouseButton();
+  }
   if (starting || running) return;
   const session = ++generation;
   starting = true;
@@ -260,6 +284,7 @@ function tick(_now, metadata) {
 }
 // Hand tracking is off while a box is opening: no frames go to the worker and no gestures are published.
 function pauseTracking() {
+  mouse.pause();
   if (!running || paused) return;
   paused = true;
   cancelFrame();
@@ -268,6 +293,7 @@ function pauseTracking() {
   publish({ tracked: false, timestamp: performance.now(), gesture: "none", position: null, fistClosed: false });
 }
 function resumeTracking() {
+  mouse.resume();
   if (!paused) return;
   paused = false;
   if (running) {

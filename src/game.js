@@ -61,7 +61,7 @@ const CATCH_REACH = 60;
 const CUP_RADIUS = PADDLE.length / CATCH_ARC;
 const PADDLE_VELOCITY_SMOOTHING = 25;
 const LEAD_MS = 20, MAX_EXTRAPOLATE_MS = 50;
-const HAND_GAIN = 1.5;
+export const HAND_GAIN = 1.5;
 function paddlePoints(curl) {
   const angle = curl * CATCH_ARC;
   const points = [];
