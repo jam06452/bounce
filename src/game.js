@@ -14,8 +14,8 @@ import { exitTarget, entryState, predictExit } from "./topology.js";
 import { LIVES, COUNTDOWN_MS, freshRoster, isAlive, isMatchOver, winnerSeat } from "./match.js";
 import { skinById, MILESTONES, MAX_PENDING_BONUS } from "./skins.js";
 import { volume as vol, volumeEvents, caseOpen } from "./volume.js";
-const WIDTH = 800, HEIGHT = 450;
-const RES = 2;
+export const court = { width: 800, height: 450 };
+const MIN_ASPECT = 1.2, MAX_ASPECT = 2.4;
 const PADDLE = { length: 180, thickness: 24, hitPad: 12 };
 const MAX_STEP = 6;
 const CATCH_ARC = Math.PI * 1.15;
@@ -97,13 +97,32 @@ class CourtScene extends Phaser.Scene {
     if (caseOpen.active) return;
     this.sound.play(Phaser.Utils.Array.GetRandom(keys), { volume: volume * vol[channel] });
   }
+  fitView() {
+    const canvas = this.game.canvas, parent = canvas.parentElement;
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const cssW = parent.clientWidth, cssH = parent.clientHeight;
+    court.height = 450;
+    court.width = court.height * Phaser.Math.Clamp(cssW / cssH, MIN_ASPECT, MAX_ASPECT);
+    this.scale.resize(Math.round(cssW * dpr), Math.round(cssH * dpr));
+    canvas.style.width = `${cssW}px`;
+    canvas.style.height = `${cssH}px`;
+    const { width: bufW, height: bufH } = this.scale.gameSize;
+    // zoom = canvas pixels per court unit; text is rendered at the same resolution so it stays sharp.
+    const zoom = Math.min(bufW / court.width, bufH / court.height);
+    this.cameras.main.setZoom(zoom).centerOn(court.width / 2, court.height / 2);
+    this.bg.setPosition(court.width / 2, court.height / 2);
+    // Cover the visible world (court plus whatever shows beyond its walls) so no bars appear.
+    const bgImage = this.textures.get("bg").getSourceImage();
+    this.bg.setScale(Math.max(bufW / zoom / bgImage.width, bufH / zoom / bgImage.height));
+    this.hud?.setPosition(court.width - 14, 10).setResolution(zoom);
+    this.banner?.setPosition(court.width / 2, court.height / 2).setResolution(zoom);
+  }
   create() {
     this.sound.play("music", { loop: true, volume: MUSIC_VOLUME * vol.music });
     this.onVolume = () => this.sound.get("music")?.setVolume(MUSIC_VOLUME * vol.music);
     volumeEvents.addEventListener("change", this.onVolume);
     this.events.once("shutdown", () => volumeEvents.removeEventListener("change", this.onVolume));
-    this.cameras.main.setZoom(RES).setScroll(WIDTH / 2 * (1 - RES), HEIGHT / 2 * (1 - RES));
-    this.add.image(WIDTH / 2, HEIGHT / 2, "bg").setDisplaySize(WIDTH, HEIGHT).setDepth(-2);
+    this.bg = this.add.image(0, 0, "bg").setDepth(-2);
     const logTex = this.textures.get("log"), src = logTex.getSourceImage();
     for (let i = 0; i < SEGMENTS; i++) {
       logTex.add(`s${i}`, 0, Math.floor(i * src.width / SEGMENTS), 0, Math.ceil(src.width / SEGMENTS) + 1, src.height);
@@ -117,9 +136,13 @@ class CourtScene extends Phaser.Scene {
     this.paddle = this.add.graphics().setDepth(-1);
     this.mode = 1;
     this.best = loadBest(1);
-    this.hud = this.add.text(WIDTH - 14, 10, "", { fontFamily: "monospace", fontSize: "16px", color: "#ffffff", align: "right", stroke: "#000000", strokeThickness: 3, resolution: RES }).setOrigin(1, 0).setDepth(20);
+    this.hud = this.add.text(0, 10, "", { fontFamily: "monospace", fontSize: "16px", color: "#ffffff", align: "right", stroke: "#000000", strokeThickness: 3 }).setOrigin(1, 0).setDepth(20);
     this.hudText = "";
-    this.banner = this.add.text(WIDTH / 2, HEIGHT / 2, "", { fontFamily: "monospace", fontSize: "34px", color: "#ffffff", align: "center", stroke: "#000000", strokeThickness: 6, resolution: RES }).setOrigin(0.5).setDepth(30);
+    this.banner = this.add.text(0, 0, "", { fontFamily: "monospace", fontSize: "34px", color: "#ffffff", align: "center", stroke: "#000000", strokeThickness: 6 }).setOrigin(0.5).setDepth(30);
+    this.fitView();
+    this.onWindowResize = () => this.fitView();
+    window.addEventListener("resize", this.onWindowResize);
+    this.events.once("shutdown", () => window.removeEventListener("resize", this.onWindowResize));
     this.phase = "idle";
     this.phaseAt = 0;
     this.online = false;
@@ -166,14 +189,14 @@ class CourtScene extends Phaser.Scene {
         return;
       }
       if (m?.t === "incoming" && ["left", "right", "top"].includes(m.edge) && [m.x, m.y, m.ms].every(Number.isFinite)) {
-        this.incoming = { edge: m.edge, x: Phaser.Math.Clamp(m.x, 0, 1) * WIDTH, y: Phaser.Math.Clamp(m.y, 0, 1) * HEIGHT, arrival: performance.now() + Phaser.Math.Clamp(m.ms, 0, 1400) };
+        this.incoming = { edge: m.edge, x: Phaser.Math.Clamp(m.x, 0, 1) * court.width, y: Phaser.Math.Clamp(m.y, 0, 1) * court.height, arrival: performance.now() + Phaser.Math.Clamp(m.ms, 0, 1400) };
         return;
       }
       if (m?.t !== "ball") return;
       if (![m.x, m.y, m.vx, m.vy].every(Number.isFinite)) return;
       const limit = (n) => Phaser.Math.Clamp(n, -BALL.maxSpeed, BALL.maxSpeed);
       const unit = (n) => Phaser.Math.Clamp(n, 0, 1);
-      const entry = entryState({ edge: m.edge, x: unit(m.x), y: unit(m.y), vx: limit(m.vx), vy: limit(m.vy) }, WIDTH, HEIGHT, BALL.radius);
+      const entry = entryState({ edge: m.edge, x: unit(m.x), y: unit(m.y), vx: limit(m.vx), vy: limit(m.vy) }, court.width, court.height, BALL.radius);
       if (!entry) return;
       this.incoming = null;
       this.held = false;
@@ -331,7 +354,7 @@ class CourtScene extends Phaser.Scene {
   launch() {
     this.held = false;
     this.onFloor = false;
-    this.ball.setPosition(WIDTH / 2, HEIGHT * 0.25);
+    this.ball.setPosition(court.width / 2, court.height * 0.25);
     this.endRally();
     if (pendingBonus && !menuOpen && claimBonus) {
       const serve = this.serve = (this.serve ?? 0) + 1, claim = claimBonus();
@@ -351,7 +374,7 @@ class CourtScene extends Phaser.Scene {
     const { ball, velocity: v } = this;
     const to = net.state === "connected" ? this.exitTo(edge) : null;
     if (to === null) return false;
-    const message = { t: "ball", edge, x: ball.x / WIDTH, y: ball.y / HEIGHT, vx: v.x, vy: v.y, rally: this.rally };
+    const message = { t: "ball", edge, x: ball.x / court.width, y: ball.y / court.height, vx: v.x, vy: v.y, rally: this.rally };
     if (!net.send("events", message, to)) return false;
     this.held = false;
     this.setHasBall(false);
@@ -386,8 +409,8 @@ class CourtScene extends Phaser.Scene {
     const ahead = Math.min(performance.now() - this.targetTime, MAX_EXTRAPOLATE_MS) + LEAD_MS;
     const px = 0.5 + (this.target.x + this.targetVelocity.x * ahead - 0.5) * HAND_GAIN;
     const py = 0.5 + (this.target.y + this.targetVelocity.y * ahead - 0.5) * HAND_GAIN;
-    const cx = Phaser.Math.Clamp(px * WIDTH, -minX, WIDTH - maxX);
-    const cy = Phaser.Math.Clamp(py * HEIGHT, -minY, HEIGHT - maxY);
+    const cx = Phaser.Math.Clamp(px * court.width, -minX, court.width - maxX);
+    const cy = Phaser.Math.Clamp(py * court.height, -minY, court.height - maxY);
     const world = points.map((p) => ({ x: p.x + cx, y: p.y + cy }));
     const segLen = PADDLE.length / SEGMENTS;
     const paddleSkin = skinById(equipped.paddle), now = performance.now();
@@ -440,8 +463,8 @@ class CourtScene extends Phaser.Scene {
     const alpha = flash ? 1 : 0.28 + ramp * 0.5;
     const g = this.warningGraphics;
     g.lineStyle(5 + ramp * 5, 16758861, alpha);
-    const x = warning.edge === "left" ? 36 : warning.edge === "right" ? WIDTH - 36 : warning.x;
-    const y = warning.edge === "top" ? 36 : warning.edge === "bottom" ? HEIGHT - 36 : warning.y;
+    const x = warning.edge === "left" ? 36 : warning.edge === "right" ? court.width - 36 : warning.x;
+    const y = warning.edge === "top" ? 36 : warning.edge === "bottom" ? court.height - 36 : warning.y;
     if (warning.edge === "left" || warning.edge === "right") {
       const inward = warning.edge === "left" ? 1 : -1;
       g.lineBetween(x, y - 38, x, y + 38);
@@ -463,7 +486,7 @@ class CourtScene extends Phaser.Scene {
         v.x = this.paddleVelocity.x;
         v.y = this.paddleVelocity.y;
       }
-      this.sfx(WOOSH_KEYS, "woosh");
+      this.sfx(WOOSH_KEYS, "sfx");
     }
     if (this.held) {
       const k = 1 - Math.exp(-30 * dt);
@@ -511,7 +534,7 @@ class CourtScene extends Phaser.Scene {
     }
     const exits = ["left", "right", "top"].filter((e) => this.exitTo(e) !== null);
     const gravity = BALL.onlineGravity;
-    const hit = predictExit(this.ball, this.velocity, gravity, BALL.radius, WIDTH, HEIGHT, exits, WARN_LEAD_MS);
+    const hit = predictExit(this.ball, this.velocity, gravity, BALL.radius, court.width, court.height, exits, WARN_LEAD_MS);
     if (!hit) {
       clear();
       return;
@@ -521,8 +544,8 @@ class CourtScene extends Phaser.Scene {
     if (last && last.edge === hit.edge && Math.abs(last.arrival - arrival) < 120 && Math.abs(last.coord - hit.coord) < 40) return;
     this.warnTo = this.exitTo(hit.edge);
     const entryEdge = hit.edge === "left" ? "right" : hit.edge === "right" ? "left" : "top";
-    const clamped = Phaser.Math.Clamp(hit.coord, 0, hit.edge === "top" ? WIDTH : HEIGHT);
-    const message = { t: "incoming", edge: entryEdge, x: hit.edge === "top" ? 1 - clamped / WIDTH : 0, y: hit.edge === "top" ? 0 : clamped / HEIGHT, ms: hit.ms };
+    const clamped = Phaser.Math.Clamp(hit.coord, 0, hit.edge === "top" ? court.width : court.height);
+    const message = { t: "incoming", edge: entryEdge, x: hit.edge === "top" ? 1 - clamped / court.width : 0, y: hit.edge === "top" ? 0 : clamped / court.height, ms: hit.ms };
     if (send(message)) this.warned = { edge: hit.edge, arrival, coord: hit.coord };
   }
   collide({ world, cup }) {
@@ -537,7 +560,7 @@ class CourtScene extends Phaser.Scene {
       ball.x = c.x + nx * reach;
       ball.y = c.y + ny * reach;
       const rel = (v.x - this.paddleVelocity.x) * nx + (v.y - this.paddleVelocity.y) * ny;
-      if (rel < -60) this.sfx(BOUNCE_KEYS, "bounce", Math.min(1, 0.4 + -rel / 800));
+      if (rel < -60) this.sfx(BOUNCE_KEYS, "sfx", Math.min(1, 0.4 + -rel / 800));
       if (rel < 0) {
         v.x -= (1 + BALL.paddleBounce) * rel * nx;
         v.y -= (1 + BALL.paddleBounce) * rel * ny;
@@ -552,16 +575,16 @@ class CourtScene extends Phaser.Scene {
   }
   bounceOffWalls() {
     const ball = this.ball, v = this.velocity, r = BALL.radius;
-    if (ball.y < HEIGHT - r - 8) this.onFloor = false;
+    if (ball.y < court.height - r - 8) this.onFloor = false;
     if (ball.x < r) {
       if (v.x < 0 && this.passBall("left")) return;
       ball.x = r;
       v.x = Math.abs(v.x) * BALL.wallBounce;
       this.dampenBallSpeed();
     }
-    if (ball.x > WIDTH - r) {
+    if (ball.x > court.width - r) {
       if (v.x > 0 && this.passBall("right")) return;
-      ball.x = WIDTH - r;
+      ball.x = court.width - r;
       v.x = -Math.abs(v.x) * BALL.wallBounce;
       this.dampenBallSpeed();
     }
@@ -571,8 +594,8 @@ class CourtScene extends Phaser.Scene {
       v.y = Math.abs(v.y) * BALL.wallBounce;
       this.dampenBallSpeed();
     }
-    if (ball.y > HEIGHT - r) {
-      ball.y = HEIGHT - r;
+    if (ball.y > court.height - r) {
+      ball.y = court.height - r;
       v.y = -Math.abs(v.y) * BALL.wallBounce;
       this.dampenBallSpeed();
       if (!this.onFloor) {
@@ -660,10 +683,19 @@ export function createGame(parent) {
   return new Phaser.Game({
     type: Phaser.AUTO,
     parent,
-    width: WIDTH * RES,
-    height: HEIGHT * RES,
+    width: court.width,
+    height: court.height,
     backgroundColor: "#0a100d",
     scene: CourtScene,
-    scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH }
+    // The scene sizes the canvas itself (fitView), so Phaser's own scaling is off.
+    scale: { mode: Phaser.Scale.NONE }
   });
+}
+
+export function courtRect(game) {
+  const canvas = game.canvas, r = canvas.getBoundingClientRect();
+  const zoom = Math.min(canvas.width / court.width, canvas.height / court.height);
+  const sx = r.width / canvas.width, sy = r.height / canvas.height;
+  const w = court.width * zoom * sx, h = court.height * zoom * sy;
+  return { left: r.left + (r.width - w) / 2, top: r.top + (r.height - h) / 2, width: w, height: h };
 }

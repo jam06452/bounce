@@ -1,8 +1,8 @@
-export function createMouseInput({ area, target = window, publish, gain = 1 }) {
+export function createMouseInput({ area, bounds = () => area().getBoundingClientRect(), target = window, publish, gain = 1 }) {
   let enabled = false, paused = false, down = false, seen = false, last = null;
   const clamp = (v) => Math.min(1, Math.max(0, v));
   const toCourt = (e) => {
-    const r = area().getBoundingClientRect();
+    const r = bounds();
     const x = clamp((e.clientX - r.left) / r.width), y = clamp((e.clientY - r.top) / r.height);
     return { x: clamp(0.5 + (x - 0.5) / gain), y: clamp(0.5 + (y - 0.5) / gain) };
   };

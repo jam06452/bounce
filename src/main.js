@@ -7,10 +7,10 @@ import goldClipUrl from "../assets/audio/GOLD GOLD GOLD.mp3";
 import neinClipUrl from "../assets/audio/NEIN.mp3";
 import ballUrl from "../assets/textures/ball.png";
 import logUrl from "../assets/textures/log.png";
-import { createGame, loadBest, saveBest, setEquippedSkins, setPendingBonus, setBonusClaimer, setMenuOpen, MODES, HAND_GAIN } from "./game.js";
+import { createGame, loadBest, saveBest, setEquippedSkins, setPendingBonus, setBonusClaimer, setMenuOpen, MODES, HAND_GAIN, courtRect } from "./game.js";
 import { createMouseInput } from "./mouseInput.js";
 import { SKINS, SLOTS, MILESTONES, RARITIES, skinById } from "./skins.js";
-import { volume, volumeEvents, setVolume, CHANNELS, caseOpen } from "./volume.js";
+import { volume, volumeEvents, setVolume, CHANNELS, caseOpen, master, setMuted } from "./volume.js";
 import { net } from "./net.js";
 import { auth } from "./auth.js";
 import { startFeed } from "./feed.js";
@@ -20,7 +20,17 @@ const mean = (pts, idx) => idx.reduce((m, i) => ({ x: m.x + pts[i].x / idx.lengt
 document.querySelector("#app").innerHTML = `
 <header><span>BACK TO THE BOUNCE</span><span>01 / HAND TRACKING</span></header>
 <main><h1>Your hand is the controller.</h1><p>Two laptops. One game of catch. Start by getting your hand in frame.</p>
-<button id="panel-toggle" aria-expanded="false" aria-controls="panel">Camera</button><button id="net-chip" aria-controls="menu">PLAY ONLINE</button>
+<button id="panel-toggle" aria-expanded="false" aria-controls="panel">Settings</button><button id="net-chip" aria-controls="menu">PLAY ONLINE</button>
+<div id="chooser" role="dialog" aria-label="Choose how to play">
+  <div class="menu-card">
+    <div class="menu-title">BACK TO<br>THE BOUNCE</div>
+    <div class="menu-or">Play with</div>
+    <div class="host-row">
+      <button id="choose-webcam" class="primary">Webcam · recommended</button>
+      <button id="choose-mouse">Mouse</button>
+    </div>
+  </div>
+</div>
 <div id="menu" role="dialog" aria-label="Game menu">
   <div class="menu-card">
     <div class="menu-title">BACK TO<br>THE BOUNCE</div>
@@ -102,7 +112,7 @@ document.querySelector("#app").innerHTML = `
   <small id="lb-status" role="status"></small>
 </aside>
 <div class="workspace closed" id="panel" inert><section class="camera"><video autoplay muted playsinline></video><canvas></canvas><div class="placeholder"><span id="camera-message">Enable your webcam to start.</span><small id="camera-help">Use the Enable webcam button beside this preview.</small></div><span class="badge">LOCAL CAMERA \xB7 MIRRORED</span></section>
-<aside><div class="status" role="status">Camera off</div><h2 id="gesture">No hand</h2><p id="hint">Keep one hand visible, with your palm facing the camera.</p><dl><div><dt>Tracking rate</dt><dd id="fps">\u2014</dd></div><div><dt>Inference time</dt><dd id="latency">\u2014</dd></div><div><dt>Palm position</dt><dd id="position">\u2014</dd></div></dl><button id="start">Enable webcam \u2197</button><button id="stop" disabled>Stop camera</button><button id="mouse-mode" aria-pressed="false">Play with mouse</button><button id="fullscreen">Fullscreen \u26F6</button><label><input id="overlay" type="checkbox" checked> Show landmarks</label><div id="vol-sliders"></div></aside></div>
+<aside><div class="status" role="status">Camera off</div><h2 id="gesture">No hand</h2><p id="hint">Keep one hand visible, with your palm facing the camera.</p><dl><div><dt>Tracking rate</dt><dd id="fps">\u2014</dd></div><div><dt>Inference time</dt><dd id="latency">\u2014</dd></div><div><dt>Palm position</dt><dd id="position">\u2014</dd></div></dl><button id="start">Enable webcam \u2197</button><button id="stop" disabled>Stop camera</button><button id="mouse-mode" aria-pressed="false">Play with mouse</button><button id="fullscreen">Fullscreen \u26F6</button><button id="mute" aria-pressed="false">Mute (M)</button><label><input id="overlay" type="checkbox" checked> Show landmarks</label><div id="vol-sliders"></div></aside></div>
 <section class="court" id="court"></section>
 <section class="instructions"><article><b>01 \xB7 MOVE</b><p>Move your hand to position the circular paddle.</p></article><article><b>02 \xB7 CATCH</b><p>Close your hand into a fist.</p></article><article><b>03 \xB7 BOUNCE</b><p>Open your hand and show your palm.</p></article></section><footer>Video stays on this laptop. Everything runs in your browser. Gesture controls are a prototype.</footer></main>`;
 const $ = (s) => document.querySelector(s);
@@ -121,25 +131,52 @@ const status = (message) => {
 function publish(state) {
   window.dispatchEvent(new CustomEvent("handinput", { detail: state }));
 }
-const mouse = createMouseInput({ area: () => game.canvas, publish, gain: HAND_GAIN });
+const mouse = createMouseInput({ area: () => game.canvas, bounds: () => courtRect(game), publish, gain: HAND_GAIN });
 function syncMouseButton() {
   const button = $("#mouse-mode");
   button.textContent = mouse.enabled ? "Stop mouse" : "Play with mouse";
   button.setAttribute("aria-pressed", String(mouse.enabled));
 }
-$("#mouse-mode").addEventListener("click", () => {
-  if (mouse.enabled) {
-    mouse.stop();
-    setPanel(true);
-    status("Mouse control off. Enable your webcam or use the mouse to play.");
-  } else {
-    stop(); // the mouse replaces the camera while it is on
+function setMouseMode(on) {
+  if (on === mouse.enabled) return;
+  if (on) {
+    stop();
     mouse.start();
     setPanel(false);
     status("Mouse control on. Move to aim, hold to catch, release to bounce.");
+  } else {
+    mouse.stop();
+    setPanel(true);
+    status("Mouse control off. Enable your webcam or use the mouse to play.");
   }
   syncMouseButton();
+}
+$("#mouse-mode").addEventListener("click", () => setMouseMode(!mouse.enabled));
+const hideChooser = () => { $("#chooser").hidden = true; };
+$("#choose-mouse").addEventListener("click", () => {
+  hideChooser();
+  setMouseMode(true);
 });
+$("#choose-webcam").addEventListener("click", () => {
+  start().then(() => {
+    hideChooser();
+    syncMouseButton();
+    if (!running) setPanel(true);
+  });
+});
+function applyMute() {
+  if (masterOut) masterOut.gain.value = master.muted ? 0 : volume.master;
+  if (game.sound) { game.sound.setMute(master.muted); game.sound.volume = volume.master; }
+  const button = $("#mute");
+  button.textContent = master.muted ? "Unmute (M)" : "Mute (M)";
+  button.setAttribute("aria-pressed", String(master.muted));
+}
+function toggleMute() {
+  setMuted(!master.muted);
+  applyMute();
+}
+$("#mute").addEventListener("click", toggleMute);
+volumeEvents.addEventListener("change", applyMute);
 function reset() {
   fistClosed = false;
   landmarkFilter.reset();
@@ -170,6 +207,7 @@ function stop() {
   $("#start").disabled = false;
   $("#stop").disabled = true;
   $(".placeholder").hidden = false;
+  syncMouseButton();
 }
 async function start() {
   if (mouse.enabled) {
@@ -584,8 +622,16 @@ function makeCurve(ts, us) {
     return (2 * x3 - 3 * x2 + 1) * us[i] + (x3 - 2 * x2 + x) * h[i] * m[i] + (-2 * x3 + 3 * x2) * us[i + 1] + (x3 - x2) * h[i] * m[i + 1];
   };
 }
-let audioCtx;
-const ac = () => (audioCtx ??= new AudioContext());
+let audioCtx, masterOut;
+const ac = () => {
+  if (!audioCtx) {
+    audioCtx = new AudioContext();
+    masterOut = audioCtx.createGain();
+    masterOut.gain.value = master.muted ? 0 : volume.master;
+    masterOut.connect(audioCtx.destination);
+  }
+  return audioCtx;
+};
 function blip({ freq, end = freq, type = "sine", gain = 0.08, dur = 0.1, delay = 0 }) {
   try {
     const c = ac(), t = c.currentTime + delay;
@@ -593,9 +639,9 @@ function blip({ freq, end = freq, type = "sine", gain = 0.08, dur = 0.1, delay =
     o.type = type;
     o.frequency.setValueAtTime(freq, t);
     o.frequency.exponentialRampToValueAtTime(end, t + dur);
-    g.gain.setValueAtTime(Math.max(0.0001, gain * volume.reveal), t);
+    g.gain.setValueAtTime(Math.max(0.0001, gain * volume.sfx), t);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    o.connect(g).connect(c.destination);
+    o.connect(g).connect(masterOut);
     o.start(t);
     o.stop(t + dur + 0.02);
   } catch {
@@ -655,8 +701,8 @@ function playStinger(name) {
   if (!buf) return null;
   try {
     const c = ac(), gain = c.createGain(), src = c.createBufferSource();
-    gain.gain.value = volume[name];
-    gain.connect(c.destination);
+    gain.gain.value = volume.music;
+    gain.connect(masterOut);
     src.buffer = buf;
     src.connect(gain);
     src.start();
@@ -670,7 +716,7 @@ function createClip() {
   let src = null, gain = null, origin = 0, latency = 0;
   // The reel follows the wall clock: audioContext.currentTime advances in coarse steps, which made the reel stall and then jump.
   const wall = () => performance.now() / 1e3;
-  const onVolume = () => { if (gain) gain.gain.value = volume.case; };
+  const onVolume = () => { if (gain) gain.gain.value = volume.sfx; };
   const halt = (fade) => {
     if (!src) return;
     const old = src;
@@ -686,8 +732,8 @@ function createClip() {
       if (!c) return;
       halt(false);
       gain = c.createGain();
-      gain.gain.value = volume.case;
-      gain.connect(c.destination);
+      gain.gain.value = volume.sfx;
+      gain.connect(masterOut);
       src = c.createBufferSource();
       src.buffer = buf;
       src.connect(gain);
@@ -1130,7 +1176,7 @@ setBonusClaimer(async () => {
 $("#vol-sliders").replaceChildren(...CHANNELS.map(({ key, label }) => {
   const row = document.createElement("label");
   row.className = "vol";
-  row.append(label, Object.assign(document.createElement("input"), { id: `vol-${key}`, type: "range", min: 0, max: 100, step: 1, value: Math.round(volume[key] * 100) }));
+  row.append(Object.assign(document.createElement("span"), { textContent: label }), Object.assign(document.createElement("input"), { id: `vol-${key}`, type: "range", min: 0, max: 100, step: 1, value: Math.round(volume[key] * 100) }));
   row.lastChild.addEventListener("input", () => setVolume(key, row.lastChild.value / 100));
   return row;
 }));
@@ -1190,6 +1236,7 @@ const toggleFullscreen = () => document.fullscreenElement ? document.exitFullscr
 $("#fullscreen").addEventListener("click", toggleFullscreen);
 window.addEventListener("keydown", (e) => {
   if (e.key === "f" && !e.metaKey && !e.ctrlKey) toggleFullscreen();
+  if (e.key.toLowerCase() === "m" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat && !(e.target instanceof HTMLInputElement)) toggleMute();
 });
 window.addEventListener("pagehide", stop);
 if (import.meta.hot) import.meta.hot.dispose(() => {
@@ -1199,9 +1246,9 @@ if (import.meta.hot) import.meta.hot.dispose(() => {
   game.destroy(true);
   window.removeEventListener("pagehide", stop);
 });
-start().then(() => {
-  if (!running) setPanel(true);
-});
+syncMouseButton();
+applyMute();
+game.events.once("ready", applyMute);
 const leafUrls = Object.values(import.meta.glob("../assets/leaves/*.png", { eager: true, query: "?url", import: "default" }));
 const notes = document.createElement("div");
 notes.id = "notes";
