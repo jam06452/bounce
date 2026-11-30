@@ -21,7 +21,7 @@ const mean = (pts, idx) => idx.reduce((m, i) => ({ x: m.x + pts[i].x / idx.lengt
 document.querySelector("#app").innerHTML = `
 <header><span>BACK TO THE BOUNCE</span><span>01 / HAND TRACKING</span></header>
 <main><h1>Your hand is the controller.</h1><p>Two laptops. One game of catch. Start by getting your hand in frame.</p>
-<button id="panel-toggle" aria-expanded="false" aria-controls="panel">Settings</button><button id="net-chip" aria-controls="menu">PLAY ONLINE</button>
+<button id="panel-toggle" aria-expanded="false" aria-controls="panel">Settings</button><button id="net-chip" aria-controls="menu">HOME</button>
 <div id="chooser" role="dialog" aria-label="Choose how to play">
   <div class="menu-card">
     <div class="menu-title">BACK TO<br>THE BOUNCE</div>
@@ -451,7 +451,7 @@ function renderNet() {
   $("#net-bigcode").hidden = !(state === "waiting" && code);
   $("#net-bigcode").textContent = code ?? "";
   const chip = $("#net-chip");
-  chip.textContent = state === "connected" ? `ONLINE \xB7 ${code}${rtt === null ? "" : ` \xB7 ${rtt.toFixed(0)} ms`}` : busy2 ? `ROOM ${code ?? "\u2026"}` : "PLAY ONLINE";
+  chip.textContent = state === "connected" ? `ONLINE \xB7 ${code}${rtt === null ? "" : ` \xB7 ${rtt.toFixed(0)} ms`}` : busy2 ? `ROOM ${code ?? "\u2026"}` : "HOME";
   chip.classList.toggle("live", state === "connected");
 }
 function enterAttract() {
