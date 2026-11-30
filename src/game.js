@@ -132,6 +132,8 @@ class CourtScene extends Phaser.Scene {
     this.targetTime = 0;
     this.targetVelocity = { x: 0, y: 0 };
     this.catching = false;
+    this.freezeUntil = 0;
+    this.tracking = false;
     this.curl = 0;
     this.paddle = this.add.graphics().setDepth(-1);
     this.mode = 1;
@@ -225,6 +227,7 @@ class CourtScene extends Phaser.Scene {
         this.targetVelocity.y += k * ((position.y - this.target.y) / dtMs - this.targetVelocity.y);
       } else this.targetVelocity = { x: 0, y: 0 };
       this.target = tracked ? position : null;
+      this.tracking = !!tracked;
       this.targetTime = timestamp;
       this.catching = !!e.detail.tracked && e.detail.gesture === "catch";
     };
@@ -251,6 +254,27 @@ class CourtScene extends Phaser.Scene {
       window.removeEventListener("handinput", this.onHand);
       window.removeEventListener("bounce:setbest", this.onSetBest);
     });
+  }
+  burst(x, y, color, count = 8) {
+    for (let i = 0; i < count; i++) {
+      const dot = this.add.circle(x, y, 2 + Math.random() * 3, color).setDepth(15);
+      const angle = Math.random() * Math.PI * 2, dist = 18 + Math.random() * 30;
+      this.tweens.add({ targets: dot, x: x + Math.cos(angle) * dist, y: y + Math.sin(angle) * dist, alpha: 0, scale: 0.3, duration: 260 + Math.random() * 200, onComplete: () => dot.destroy() });
+    }
+  }
+  hitPause(ms) {
+    this.freezeUntil = Math.max(this.freezeUntil, performance.now() + ms);
+  }
+  shake(intensity) {
+    this.cameras.main.shake(90, intensity);
+  }
+  autoplay() {
+    const b = this.ball;
+    const tx = Phaser.Math.Clamp(0.5 + (b.x / court.width - 0.5) / HAND_GAIN, 0, 1);
+    this.target = { x: tx, y: 0.8 };
+    this.targetVelocity = { x: 0, y: 0 };
+    this.targetTime = performance.now();
+    this.catching = false;
   }
   me() {
     return this.roster[this.seat];
@@ -381,8 +405,8 @@ class CourtScene extends Phaser.Scene {
     return true;
   }
   update(_time, delta) {
-    const dt = Math.min(delta, 33) / 1e3;
     const clock = performance.now();
+    const dt = clock < this.freezeUntil ? 0 : Math.min(delta, 33) / 1e3;
     if (!this.online && menuOpen && this.phase !== "attract") this.startMatch();
     else if (this.phase === "attract" && !menuOpen) this.startMatch();
     if (this.phase === "countdown" && clock >= this.phaseAt) this.beginPlay();
@@ -394,6 +418,7 @@ class CourtScene extends Phaser.Scene {
     this.logSprites.forEach((l) => l.setVisible(false));
     const goal = this.catching ? 1 : 0;
     this.curl += (goal - this.curl) * (1 - Math.exp(-CATCH_SPEED * delta / 1e3));
+    if (this.phase === "attract" && !this.tracking) this.autoplay();
     if (!this.target) {
       this.held = false;
       this.lastPaddle = null;
@@ -504,6 +529,10 @@ class CourtScene extends Phaser.Scene {
           const t = i / steps;
           const at = paddle.prev === paddle.world ? paddle.world : paddle.world.map((q, j) => ({ x: paddle.prev[j].x + (q.x - paddle.prev[j].x) * t, y: paddle.prev[j].y + (q.y - paddle.prev[j].y) * t }));
           if (this.collide({ world: at, cup: paddle.cup })) {
+            if (!this.held && this.phase === "play") {
+              this.burst(ball.x, ball.y, 0xffb86b);
+              this.hitPause(35);
+            }
             this.held = true;
             break;
           }
@@ -561,6 +590,12 @@ class CourtScene extends Phaser.Scene {
       ball.y = c.y + ny * reach;
       const rel = (v.x - this.paddleVelocity.x) * nx + (v.y - this.paddleVelocity.y) * ny;
       if (rel < -60) this.sfx(BOUNCE_KEYS, "sfx", Math.min(1, 0.4 + -rel / 800));
+      if (rel < -60 && this.phase === "play") {
+        this.burst(ball.x, ball.y, 0xb8d86b, rel < -300 ? 12 : 6);
+        if (rel < -300) {
+          this.shake(0.0007);
+        }
+      }
       if (rel < 0) {
         v.x -= (1 + BALL.paddleBounce) * rel * nx;
         v.y -= (1 + BALL.paddleBounce) * rel * ny;
@@ -600,6 +635,10 @@ class CourtScene extends Phaser.Scene {
       this.dampenBallSpeed();
       if (!this.onFloor) {
         this.onFloor = true;
+        if (this.phase === "play") {
+          this.shake(0.003);
+          this.burst(ball.x, ball.y, 0xff6b6b, 14);
+        }
         this.endRally();
         this.loseLife();
       }

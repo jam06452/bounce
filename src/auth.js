@@ -3,13 +3,13 @@ const STORE = "bounce.session";
 const events = new EventTarget();
 let session = null;
 try {
-  const saved = JSON.parse(sessionStorage.getItem(STORE) ?? "null");
+  const saved = JSON.parse(localStorage.getItem(STORE) ?? "null");
   if (saved?.token && saved.expiresAt > Date.now()) session = saved;
 } catch {
 }
 const persist = () => {
   try {
-    session ? sessionStorage.setItem(STORE, JSON.stringify(session)) : sessionStorage.removeItem(STORE);
+    session ? localStorage.setItem(STORE, JSON.stringify(session)) : localStorage.removeItem(STORE);
   } catch {
   }
 };

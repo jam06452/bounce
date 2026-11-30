@@ -222,7 +222,7 @@ async function resolveTeam(env, user, mode, claimed) {
   const { results } = await env.DB.prepare(`SELECT id, slack_id FROM users WHERE slack_id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all();
   return results.length === ids.length ? { key: ids.join(","), users: results } : null;
 }
-const UPSERT_BEST = (table, keys) => `INSERT INTO ${table} (${keys.join(", ")}, best_score, score_at) VALUES (${keys.map(() => "?").join(", ")}, ?, ?)
+const UPSERT_BEST = (table, keys) => `INSERT INTO ${table} (${keys.join(", ")}, best_score, score_at, best_at) VALUES (${keys.map(() => "?").join(", ")}, ?, ?, ?)
   ON CONFLICT (${keys.join(", ")}) DO UPDATE SET
     score_at = CASE WHEN excluded.best_score > best_score THEN excluded.score_at ELSE score_at END,
     best_score = MAX(best_score, excluded.best_score)
@@ -234,14 +234,14 @@ async function score(request, env, ctx) {
   const { score: points, mode, team } = body ?? {};
   if (!MODES.includes(mode) || !Number.isInteger(points) || points < 0 || points > MAX_SCORE) return json(request, env, { error: "bad-score" }, 400);
   const now = Date.now();
-  const statements = [env.DB.prepare(UPSERT_BEST("scores", ["user_id", "mode"])).bind(user.id, mode, points, now)];
+  const statements = [env.DB.prepare(UPSERT_BEST("scores", ["user_id", "mode"])).bind(user.id, mode, points, now, now)];
   let boardKey = user.slack_id;
   if (mode > 1) {
     const resolved = await resolveTeam(env, user, mode, team);
     if (!resolved) return json(request, env, { error: "bad-team" }, 400);
     boardKey = resolved.key;
     statements.push(
-      env.DB.prepare(UPSERT_BEST("teams", ["mode", "team"])).bind(mode, resolved.key, points, now),
+      env.DB.prepare(UPSERT_BEST("teams", ["mode", "team"])).bind(mode, resolved.key, points, now, now),
       ...resolved.users.map((u) => env.DB.prepare("INSERT OR IGNORE INTO team_members (mode, team, user_id) VALUES (?, ?, ?)").bind(mode, resolved.key, u.id))
     );
   }
@@ -264,9 +264,10 @@ async function refreshBoard(env, mode) {
   if (env.BOARD) await env.BOARD.put(`board:${mode}`, JSON.stringify(entries));
   return entries;
 }
+const isBoardEntry = (e) => Array.isArray(e?.members) && Number.isInteger(e?.score);
 async function boardEntries(env, mode) {
   const cached = env.BOARD && await env.BOARD.get(`board:${mode}`, { type: "json", cacheTtl: 30 });
-  return Array.isArray(cached) ? cached : refreshBoard(env, mode);
+  return Array.isArray(cached) && cached.every(isBoardEntry) ? cached : refreshBoard(env, mode);
 }
 async function refreshIfTop(env, mode, boardKey, points) {
   try {

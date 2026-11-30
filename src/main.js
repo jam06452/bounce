@@ -1,5 +1,6 @@
 import "./style.css";
 import { HandLandmarker, DrawingUtils } from "@mediapipe/tasks-vision";
+import { createIdleTimer } from "./idle.js";
 import { LandmarkFilter } from "./trackingFilter.js";
 import bgUrl from "../assets/textures/bg.png";
 import caseClipUrl from "../assets/audio/CaseOpen.mp3";
@@ -146,6 +147,7 @@ function setMouseMode(on) {
     status("Mouse control on. Move to aim, hold to catch, release to bounce.");
   } else {
     mouse.stop();
+    rememberInput(null);
     setPanel(true);
     status("Mouse control off. Enable your webcam or use the mouse to play.");
   }
@@ -153,17 +155,37 @@ function setMouseMode(on) {
 }
 $("#mouse-mode").addEventListener("click", () => setMouseMode(!mouse.enabled));
 const hideChooser = () => { $("#chooser").hidden = true; };
-$("#choose-mouse").addEventListener("click", () => {
+const INPUT_KEY = "bounce.input";
+const savedInput = () => {
+  try {
+    const value = localStorage.getItem(INPUT_KEY);
+    return value === "mouse" || value === "webcam" ? value : null;
+  } catch {
+    return null;
+  }
+};
+const rememberInput = (value) => {
+  try {
+    if (value) localStorage.setItem(INPUT_KEY, value);
+    else localStorage.removeItem(INPUT_KEY);
+  } catch {
+  }
+};
+async function chooseInput(kind) {
   hideChooser();
-  setMouseMode(true);
-});
-$("#choose-webcam").addEventListener("click", () => {
-  start().then(() => {
-    hideChooser();
-    syncMouseButton();
-    if (!running) setPanel(true);
-  });
-});
+  if (kind === "mouse") {
+    setMouseMode(true);
+    rememberInput("mouse");
+    return;
+  }
+  await start();
+  syncMouseButton();
+  if (running) rememberInput("webcam");
+  else setPanel(true);
+}
+$("#choose-mouse").addEventListener("click", () => chooseInput("mouse"));
+$("#choose-webcam").addEventListener("click", () => chooseInput("webcam"));
+$("#stop").addEventListener("click", () => rememberInput(null));
 function applyMute() {
   if (masterOut) masterOut.gain.value = master.muted ? 0 : volume.master;
   if (game.sound) { game.sound.setMute(master.muted); game.sound.volume = volume.master; }
@@ -411,9 +433,12 @@ const NET_TEXT = {
   error: ({ message }) => message ?? "Connection failed."
 };
 let netStatus = { state: "idle" }, menuOpen = true;
+const ATTRACT_AFTER_MS = 60000;
+let attracting = false;
 let lbLast = 0, lbLoading = false, lbMode = 1;
 function renderNet() {
   const { state, code } = netStatus, busy2 = state !== "idle" && state !== "error";
+  if (!menuOpen) attracting = false;
   setMenuOpen(menuOpen);
   $("#menu").hidden = !menuOpen;
   $("#lb").classList.toggle("shown", menuOpen);
@@ -429,6 +454,35 @@ function renderNet() {
   chip.textContent = state === "connected" ? `ONLINE \xB7 ${code}${rtt === null ? "" : ` \xB7 ${rtt.toFixed(0)} ms`}` : busy2 ? `ROOM ${code ?? "\u2026"}` : "PLAY ONLINE";
   chip.classList.toggle("live", state === "connected");
 }
+function enterAttract() {
+  attracting = true;
+  menuOpen = true;
+  $("#gameover").hidden = true;
+  if (!running && !mouse.enabled) $("#chooser").hidden = false;
+  renderNet();
+}
+function wakeFromAttract() {
+  menuOpen = false;
+  hideChooser();
+  renderNet();
+  window.dispatchEvent(new Event("bounce:restart"));
+}
+const idle = createIdleTimer({
+  timeoutMs: ATTRACT_AFTER_MS,
+  onIdle: () => {
+    if (netStatus.state !== "connected") enterAttract();
+  }
+});
+const poke = () => {
+  idle.poke();
+  if (attracting && (running || mouse.enabled)) wakeFromAttract();
+};
+for (const type of ["pointermove", "pointerdown", "keydown"]) window.addEventListener(type, poke);
+window.addEventListener("handinput", (e) => {
+  if (e.detail.tracked) poke();
+});
+idle.poke();
+
 net.events.addEventListener("status", (e) => {
   netStatus = e.detail;
   if (netStatus.state !== "connected") rtt = null;
@@ -1055,6 +1109,7 @@ function lbRow(entry, mine) {
   faces.className = "lb-faces";
   name.className = "lb-name";
   score.textContent = entry.score;
+  score.className = "lb-score";
   const names = [...entry.members];
   name.textContent = teamLabel(names);
   entry.members.forEach((id, i) => {
@@ -1140,6 +1195,7 @@ auth.events.addEventListener("change", () => {
   announce();
 });
 const pendingBest =  new Map();
+const remoteBests = new Map();
 let flushTimer = null;
 function flushBest(keepalive = false) {
   clearTimeout(flushTimer);
@@ -1148,7 +1204,10 @@ function flushBest(keepalive = false) {
     pendingBest.delete(key);
     const { mode, score } = pending;
     const body = { mode, score, ...mode > 1 && { team: pending.team ?? currentTeam() } };
-    auth.api("/api/score", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), keepalive }).then(staleLeaderboard, () => {
+    auth.api("/api/score", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), keepalive }).then((res) => {
+      if (mode === 1 && Number.isFinite(res?.bestScore)) remoteBests.set(1, res.bestScore);
+      staleLeaderboard();
+    }, () => {
       if (!pendingBest.has(key)) pendingBest.set(key, pending);
     });
   }
@@ -1156,10 +1215,17 @@ function flushBest(keepalive = false) {
 window.addEventListener("bounce:matchend", ({ detail: { mode, scores } }) => {
   const seats = mode === 1 ? [0] : [...new Set([net.index, ...teammates.keys()])];
   const score = seats.reduce((sum, seat) => sum + (scores[seat] ?? 0), 0);
-  if (score <= loadBest(mode)) return;
-  saveBest(mode, score);
-  window.dispatchEvent(new CustomEvent("bounce:setbest", { detail: { mode, score } }));
-  const team = mode > 1 && auth.signedIn ? currentTeam() : null;
+  if (score > loadBest(mode)) {
+    saveBest(mode, score);
+    window.dispatchEvent(new CustomEvent("bounce:setbest", { detail: { mode, score } }));
+  }
+  if (score <= 0) return;
+  if (!auth.signedIn) {
+    toast("Sign in to save your score to the leaderboard");
+    return;
+  }
+  if (mode === 1 && score <= (remoteBests.get(1) ?? 0)) return;
+  const team = mode > 1 ? currentTeam() : null;
   pendingBest.set(`${mode}:${team ?? ""}`, { mode, score, team });
   if (!auth.signedIn) return;
   clearTimeout(flushTimer);
@@ -1216,6 +1282,7 @@ async function syncBest() {
     const { bests = {} } = me;
     for (const mode of MODES) {
       const remote = bests[mode] ?? 0, local = loadBest(mode);
+      remoteBests.set(mode, remote);
       if (remote > local) {
         saveBest(mode, remote);
         window.dispatchEvent(new CustomEvent("bounce:setbest", { detail: { mode, score: remote } }));
@@ -1249,6 +1316,7 @@ if (import.meta.hot) import.meta.hot.dispose(() => {
 syncMouseButton();
 applyMute();
 game.events.once("ready", applyMute);
+if (savedInput()) chooseInput(savedInput());
 const leafUrls = Object.values(import.meta.glob("../assets/leaves/*.png", { eager: true, query: "?url", import: "default" }));
 const notes = document.createElement("div");
 notes.id = "notes";

@@ -754,10 +754,20 @@ button.link {
 }
 
 .lb-name {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.lb-score {
+  flex: none;
+  min-width: 56px;
+  text-align: right;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #ffd24d;
 }
 
 #lb-status {
