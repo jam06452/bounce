@@ -741,6 +741,7 @@ async function loadClip() {
   }
 }
 const stingers = { gold: { url: goldClipUrl, buf: null }, nein: { url: neinClipUrl, buf: null } };
+const GOLD_LANDING_AT = 2.03;
 async function loadStinger(s) {
   if (s.buf !== null) return;
   try {
@@ -750,7 +751,7 @@ async function loadStinger(s) {
     s.buf = false;
   }
 }
-function playStinger(name) {
+function playStinger(name, from = 0) {
   const buf = stingers[name].buf;
   if (!buf) return null;
   try {
@@ -759,7 +760,7 @@ function playStinger(name) {
     gain.connect(masterOut);
     src.buffer = buf;
     src.connect(gain);
-    src.start();
+    src.start(0, from);
     return () => { try { src.stop(); } catch {} };
   } catch {
     return null;
@@ -917,6 +918,7 @@ async function playBoxOpening(rarity, request) {
     skipBtn.hidden = true;
     stopStinger?.();
     stopStinger = null;
+    if (skin.rarity === "legendary" && !skipped && !quick) playStinger("gold", GOLD_LANDING_AT);
     place(uEnd);
     setCenter(uEnd);
     if (skipped || quick) {
