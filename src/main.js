@@ -1,7 +1,7 @@
 import "./style.css";
 import { HandLandmarker, DrawingUtils } from "@mediapipe/tasks-vision";
 import { createIdleTimer } from "./idle.js";
-import { LandmarkFilter } from "./trackingFilter.js";
+import { LandmarkFilter, palmNeedsTurning } from "./trackingFilter.js";
 import bgUrl from "../assets/textures/bg.png";
 import caseClipUrl from "../assets/audio/CaseOpen.mp3";
 import goldClipUrl from "../assets/audio/GOLD GOLD GOLD.mp3";
@@ -121,6 +121,7 @@ const video = $("video"), canvas = $(".camera canvas"), ctx = canvas.getContext(
 const drawing = new DrawingUtils(ctx);
 const landmarkFilter = new LandmarkFilter();
 const game = createGame("court");
+let activeHand = null;
 let worker, workerReady, busy = false, stream, frame, running = false, paused = false, starting = false, generation = 0, lastVideoTime = -1, lastTime = 0, fistClosed = false;
 let stableGesture = "neutral", pendingGesture = "neutral", pendingCount = 0, lastPalm = null, palmVelocity = { x: 0, y: 0 };
 const GESTURE_FRAMES = 2, MAX_LEAD_MS = 50, MAX_LEAD_DISTANCE = 0.08;
@@ -199,7 +200,7 @@ function toggleMute() {
 }
 $("#mute").addEventListener("click", toggleMute);
 volumeEvents.addEventListener("change", applyMute);
-function reset() {
+function reset(trackingWarning = null) {
   fistClosed = false;
   landmarkFilter.reset();
   lastTime = 0;
@@ -211,10 +212,11 @@ function reset() {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   $("#gesture").textContent = "No hand";
   for (const id of ["fps", "latency", "position"]) $(`#${id}`).textContent = "\u2014";
-  publish({ tracked: false, timestamp: performance.now(), gesture: "none", position: null, fistClosed: false });
+  publish({ tracked: false, timestamp: performance.now(), gesture: "none", position: null, fistClosed: false, trackingWarning });
 }
 function stop() {
   generation++;
+  activeHand = null;
   running = false;
   starting = false;
   busy = false;
@@ -364,17 +366,19 @@ function resumeTracking() {
 function handleResult(result, captured) {
   const now = performance.now(), elapsed = now - captured;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  const filtered = landmarkFilter.update(result, captured / 1e3);
+  const filtered = landmarkFilter.update(result, captured / 1e3, activeHand);
   const points = filtered.landmarks;
   if (!points) {
-    reset();
+    reset("Hand out of view");
     status("Looking for your hand\u2026");
   } else {
+    activeHand ??= filtered.label;
     status("Hand tracked");
     el.latency.textContent = `${elapsed.toFixed(0)} ms`;
     if (lastTime) el.fps.textContent = `${Math.round(1e3 / (now - lastTime))} fps`;
     lastTime = now;
     const world = filtered.worldLandmarks;
+    const trackingWarning = palmNeedsTurning(world, filtered.label) ? "Face your palm toward the camera" : null;
     const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
     const fingerReach = [8, 12, 16, 20].map((i) => dist(world[i], world[0]) / Math.max(1e-4, dist(world[i - 2], world[0])));
     fistClosed = fingerReach.every((reach) => reach < (fistClosed ? 1.08 : 0.95));
@@ -414,7 +418,7 @@ function handleResult(result, captured) {
     ctx.strokeStyle = stableFist ? "#ffb86b" : "#b8d86b";
     ctx.lineWidth = 4;
     ctx.stroke();
-    publish({ tracked: true, timestamp: now, gesture, position, fistClosed: stableFist });
+    publish({ tracked: true, timestamp: now, gesture, position, fistClosed: stableFist, trackingWarning });
   }
 }
 function setPanel(open) {

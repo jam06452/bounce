@@ -61,6 +61,7 @@ const CATCH_REACH = 60;
 const CUP_RADIUS = PADDLE.length / CATCH_ARC;
 const PADDLE_VELOCITY_SMOOTHING = 25;
 const LEAD_MS = 20, MAX_EXTRAPOLATE_MS = 50;
+const TRACKING_WARNING_MS = 250;
 export const HAND_GAIN = 1.5;
 function paddlePoints(curl) {
   const angle = curl * CATCH_ARC;
@@ -116,6 +117,7 @@ class CourtScene extends Phaser.Scene {
     this.bg.setScale(Math.max(bufW / zoom / bgImage.width, bufH / zoom / bgImage.height));
     this.hud?.setPosition(court.width - 14, 10).setResolution(zoom);
     this.banner?.setPosition(court.width / 2, court.height / 2).setResolution(zoom);
+    this.trackingHint?.setResolution(zoom);
   }
   create() {
     this.sound.play("music", { loop: true, volume: MUSIC_VOLUME * vol.music });
@@ -141,6 +143,10 @@ class CourtScene extends Phaser.Scene {
     this.hud = this.add.text(0, 10, "", { fontFamily: "monospace", fontSize: "16px", color: "#ffffff", align: "right", stroke: "#000000", strokeThickness: 3 }).setOrigin(1, 0).setDepth(20);
     this.hudText = "";
     this.banner = this.add.text(0, 0, "", { fontFamily: "monospace", fontSize: "34px", color: "#ffffff", align: "center", stroke: "#000000", strokeThickness: 6 }).setOrigin(0.5).setDepth(30);
+    this.trackingHint = this.add.text(0, 0, "", {
+      fontFamily: "monospace", fontSize: "16px", color: "#ffe0a6", backgroundColor: "#16120e",
+      padding: { x: 8, y: 5 }
+    }).setOrigin(0.5).setDepth(21).setVisible(false);
     this.fitView();
     this.onWindowResize = () => this.fitView();
     window.addEventListener("resize", this.onWindowResize);
@@ -219,7 +225,12 @@ class CourtScene extends Phaser.Scene {
       net.events.removeEventListener("message", this.onNetMessage);
     });
     this.onHand = (e) => {
-      const { tracked, position, timestamp } = e.detail;
+      const { tracked, position, timestamp, trackingWarning = null } = e.detail;
+      if (trackingWarning !== this.trackingWarning) {
+        this.trackingWarning = trackingWarning;
+        this.trackingWarningSince = performance.now();
+      }
+      if (!tracked && !trackingWarning) this.trackingHintAnchor = null;
       if (tracked && this.target && timestamp > this.targetTime) {
         const dtMs = timestamp - this.targetTime;
         const k = 0.6;
@@ -404,6 +415,18 @@ class CourtScene extends Phaser.Scene {
     this.setHasBall(false);
     return true;
   }
+  drawTrackingHint(now) {
+    const show = !menuOpen && (this.phase === "play" || this.phase === "countdown")
+      && this.trackingWarning && now - this.trackingWarningSince >= TRACKING_WARNING_MS;
+    this.trackingHint.setVisible(!!show);
+    if (!show) return;
+    if (this.trackingHint.text !== this.trackingWarning) this.trackingHint.setText(this.trackingWarning);
+    const anchor = this.trackingHintAnchor ?? { x: court.width / 2, y: court.height * 0.75 };
+    const margin = this.trackingHint.width / 2 + 8;
+    const x = Phaser.Math.Clamp(anchor.x, margin, court.width - margin);
+    const y = Phaser.Math.Clamp(anchor.y < 80 ? anchor.y + 42 : anchor.y - 42, 22, court.height - 22);
+    this.trackingHint.setPosition(x, y);
+  }
   update(_time, delta) {
     const clock = performance.now();
     const dt = clock < this.freezeUntil ? 0 : Math.min(delta, 33) / 1e3;
@@ -420,6 +443,10 @@ class CourtScene extends Phaser.Scene {
     this.curl += (goal - this.curl) * (1 - Math.exp(-CATCH_SPEED * delta / 1e3));
     if (this.phase === "attract" && !this.tracking) this.autoplay();
     if (!this.target) {
+      this.drawTrackingHint(clock);
+      if (!menuOpen && this.trackingWarning && this.trackingHintAnchor) {
+        this.logSprites.forEach((sprite) => sprite.setAlpha(0.25).setVisible(true));
+      }
       this.held = false;
       this.lastPaddle = null;
       this.prevWorld = null;
@@ -436,6 +463,8 @@ class CourtScene extends Phaser.Scene {
     const py = 0.5 + (this.target.y + this.targetVelocity.y * ahead - 0.5) * HAND_GAIN;
     const cx = Phaser.Math.Clamp(px * court.width, -minX, court.width - maxX);
     const cy = Phaser.Math.Clamp(py * court.height, -minY, court.height - maxY);
+    if (!menuOpen) this.trackingHintAnchor = { x: cx, y: cy };
+    this.drawTrackingHint(clock);
     const world = points.map((p) => ({ x: p.x + cx, y: p.y + cy }));
     const segLen = PADDLE.length / SEGMENTS;
     const paddleSkin = skinById(equipped.paddle), now = performance.now();
@@ -447,7 +476,7 @@ class CourtScene extends Phaser.Scene {
       const a = world[i], b = world[i + 1];
       if (!paddleSkin) spr.clearTint();
       else spr.setTint(paddleSkin.rainbow ? hueColor(now / 3000 + i / SEGMENTS * 0.6) : paddleSkin.tint);
-      spr.setPosition((a.x + b.x) / 2, (a.y + b.y) / 2).setRotation(Math.atan2(b.y - a.y, b.x - a.x)).setDisplaySize(segLen + 1, LOG_HEIGHT).setVisible(true);
+      spr.setPosition((a.x + b.x) / 2, (a.y + b.y) / 2).setRotation(Math.atan2(b.y - a.y, b.x - a.x)).setDisplaySize(segLen + 1, LOG_HEIGHT).setAlpha(1).setVisible(true);
     });
     if (this.lastPaddle && dt > 0) {
       const k = 1 - Math.exp(-PADDLE_VELOCITY_SMOOTHING * dt);

@@ -10,7 +10,7 @@ async function init({ base }) {
   const options = {
     baseOptions: { modelAssetPath: `${base}models/hand_landmarker.task`, delegate: "GPU" },
     runningMode: "VIDEO",
-    numHands: 1,
+    numHands: 2,
     minHandDetectionConfidence: 0.5,
     minHandPresenceConfidence: 0.5,
     minTrackingConfidence: 0.4

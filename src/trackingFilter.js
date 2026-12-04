@@ -1,6 +1,18 @@
 const POINTS = 21, LAYER = POINTS * 3, SIZE = LAYER * 2;
 const MAX_GAP_S = 0.3;
 export const LOW_LATENCY = { medianFrames: 1, minCutoff: 4, beta: [30, 100], derivativeCutoff: 4 };
+export function palmNeedsTurning(world, label) {
+  if (label !== "Left" && label !== "Right") return false;
+  const wrist = world[0], index = world[5], pinky = world[17];
+  const ix = index.x - wrist.x, iy = index.y - wrist.y, iz = index.z - wrist.z;
+  const px = pinky.x - wrist.x, py = pinky.y - wrist.y, pz = pinky.z - wrist.z;
+  const nx = iy * pz - iz * py, ny = iz * px - ix * pz, nz = ix * py - iy * px;
+  const length = Math.hypot(nx, ny, nz);
+  if (length < 1e-6) return false;
+  const facing = (label === "Right" ? -nz : nz) / length;
+  return facing < 0.45;
+}
+
 export class LandmarkFilter {
   constructor(options = LOW_LATENCY) {
     this.options = { ...LOW_LATENCY, ...options };
@@ -12,14 +24,16 @@ export class LandmarkFilter {
     this.timestamp = null;
     this.label = null;
   }
-  update(result, timestamp) {
-    const hand = result.landmarks?.[0], world = result.worldLandmarks?.[0];
+  update(result, timestamp, activeHand = null) {
+    const handedness = result.handedness ?? result.handednesses;
+    const index = activeHand === null ? 0 : handedness?.findIndex((labels) => labels[0]?.categoryName === activeHand) ?? -1;
+    const hand = result.landmarks?.[index], world = result.worldLandmarks?.[index];
     const empty = { landmarks: null, worldLandmarks: null, label: null };
     if (!hand || !world) {
       this.reset();
       return empty;
     }
-    const label = (result.handedness ?? result.handednesses)?.[0]?.[0]?.categoryName ?? null;
+    const label = handedness?.[index]?.[0]?.categoryName ?? null;
     if (hand.length !== POINTS || world.length !== POINTS) {
       this.reset();
       return empty;
