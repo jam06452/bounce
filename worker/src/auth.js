@@ -1,6 +1,6 @@
 import * as oauth from "oauth4webapi";
 import { refreshDisplayName } from "./names.js";
-import { MILESTONES, rarityOf, pickSkin, rollRarity, parseEquipped, skinById, SLOTS, DUPLICATE_BONUS, MAX_PENDING_BONUS, WELCOME_BOXES, isFeedWorthy } from "../../src/skins.js";
+import { MILESTONES, rarityOf, SKINS, rollRarity, parseEquipped, skinById, SLOTS, DUPLICATE_BONUS, MAX_PENDING_BONUS, WELCOME_BOXES, isFeedWorthy } from "../../src/skins.js";
 const ISSUER = new URL("https://auth.hackclub.com");
 const SCOPE = "openid slack_id";
 const SESSION_TTL_MS = 24 * 60 * 60 * 1e3;
@@ -149,24 +149,32 @@ async function openBox(request, env, ctx) {
   const body = await request.json().catch(() => null);
   const id = body?.id;
   if (!Number.isInteger(id)) return json(request, env, { error: "bad-box" }, 400);
-  const box = await env.DB.prepare("SELECT threshold FROM box_awards WHERE id = ? AND user_id = ? AND opened_at IS NULL").bind(id, user.id).first();
-  if (!box) return json(request, env, { error: "no-such-box" }, 404);
-  const threshold = box.threshold, rarity = rarityOf(threshold);
-  const { results } = await env.DB.prepare("SELECT skin_id FROM inventory WHERE user_id = ?").bind(user.id).all();
-  const pick = pickSkin(rollRarity(rarity), new Set(results.map((r) => r.skin_id)));
+  const pools = Object.fromEntries(MILESTONES.map(({ threshold, rarity }) => {
+    const drop = rollRarity(rarity);
+    return [threshold, SKINS.filter((skin) => skin.rarity === drop).map((skin) => skin.id)];
+  }));
+  const bonuses = Object.fromEntries(SKINS.map((skin) => [skin.id, DUPLICATE_BONUS[skin.rarity]]));
   const now = Date.now();
-  const [claimed] = await env.DB.batch([
-    env.DB.prepare("UPDATE box_awards SET opened_at = ?, skin_id = ?, duplicate = ? WHERE id = ? AND user_id = ? AND opened_at IS NULL RETURNING id").bind(now, pick.skin.id, pick.duplicate ? 1 : 0, id, user.id),
-    env.DB.prepare(
-      "INSERT OR IGNORE INTO inventory (user_id, skin_id, acquired_at, seen) SELECT ?1, ?2, ?3, 0 WHERE EXISTS (SELECT 1 FROM box_awards WHERE id = ?4 AND user_id = ?1 AND skin_id = ?2 AND opened_at = ?3)"
-    ).bind(user.id, pick.skin.id, now, id),
-    env.DB.prepare(
-      "UPDATE users SET pending_bonus = MIN(?1, pending_bonus + ?2) WHERE id = ?3 AND ?2 > 0 AND EXISTS (SELECT 1 FROM box_awards WHERE id = ?4 AND user_id = ?3 AND opened_at = ?5)"
-    ).bind(MAX_PENDING_BONUS, pick.duplicate ? DUPLICATE_BONUS[pick.skin.rarity] ?? 0 : 0, user.id, id, now)
+  const [claim, , , , receipt] = await env.DB.batch([
+    env.DB.prepare(`UPDATE box_awards SET opened_at = ?1, skin_id = (
+      SELECT value FROM json_each(json_extract(?2, '$."' || box_awards.threshold || '"'))
+      ORDER BY EXISTS (SELECT 1 FROM inventory WHERE user_id = ?3 AND skin_id = value), random() LIMIT 1
+    ) WHERE id = ?4 AND user_id = ?3 AND opened_at IS NULL RETURNING id`).bind(now, JSON.stringify(pools), user.id, id),
+    env.DB.prepare(`UPDATE box_awards SET duplicate = EXISTS (
+      SELECT 1 FROM inventory i WHERE i.user_id = box_awards.user_id AND i.skin_id = box_awards.skin_id
+    ) WHERE id = ? AND changes() = 1`).bind(id),
+    env.DB.prepare(`UPDATE users SET pending_bonus = MIN(?1, pending_bonus + (SELECT value FROM json_each(?2) WHERE key = (SELECT skin_id FROM box_awards WHERE id = ?4)))
+      WHERE id = ?3 AND changes() = 1 AND EXISTS (SELECT 1 FROM box_awards WHERE id = ?4 AND duplicate = 1)`)
+      .bind(MAX_PENDING_BONUS, JSON.stringify(bonuses), user.id, id),
+    env.DB.prepare(`INSERT OR IGNORE INTO inventory (user_id, skin_id, acquired_at, seen)
+      SELECT user_id, skin_id, opened_at, 0 FROM box_awards WHERE id = ? AND user_id = ? AND duplicate = 0`).bind(id, user.id),
+    env.DB.prepare("SELECT threshold, skin_id, duplicate FROM box_awards WHERE id = ? AND user_id = ?").bind(id, user.id)
   ]);
-  if (!claimed.results.length) return json(request, env, { error: "no-such-box" }, 404);
-  ctx.waitUntil(announceDrop(env, user, pick.skin, pick.duplicate));
-  return json(request, env, { id, threshold, rarity, skin: pick.skin.id, duplicate: pick.duplicate, bonus: pick.duplicate ? DUPLICATE_BONUS[pick.skin.rarity] ?? 0 : 0 });
+  if (!claim.results.length) return json(request, env, { error: "no-such-box" }, 404);
+  const { threshold } = receipt.results[0], rarity = rarityOf(threshold);
+  const skin = skinById(receipt.results[0].skin_id), duplicate = !!receipt.results[0].duplicate;
+  ctx.waitUntil(announceDrop(env, user, skin, duplicate));
+  return json(request, env, { id, threshold, rarity, skin: skin.id, duplicate, bonus: duplicate ? DUPLICATE_BONUS[skin.rarity] : 0 });
 }
 async function earnBox(request, env) {
   const user = await authenticate(request, env);
@@ -174,14 +182,27 @@ async function earnBox(request, env) {
   const body = await request.json().catch(() => null);
   const threshold = body?.threshold, rarity = rarityOf(threshold);
   if (!rarity) return json(request, env, { error: "bad-box" }, 400);
-  const now = Date.now(), last = await env.DB.prepare("SELECT MAX(awarded_at) AS at FROM box_awards WHERE user_id = ? AND threshold = ?").bind(user.id, threshold).first();
-  if (last?.at && now - last.at < MIN_EARN_GAP_MS) return json(request, env, { error: "too-fast" }, 429);
-  if (Number.isInteger(body.upgrade)) {
-    const up = await env.DB.prepare("UPDATE box_awards SET threshold = ?1, awarded_at = ?2 WHERE id = ?3 AND user_id = ?4 AND opened_at IS NULL AND threshold < ?1 RETURNING id").bind(threshold, now, body.upgrade, user.id).first();
-    if (up) return json(request, env, { box: { id: up.id, threshold, rarity }, upgraded: true });
-  }
-  const { meta } = await env.DB.prepare("INSERT INTO box_awards (user_id, threshold, awarded_at) VALUES (?, ?, ?)").bind(user.id, threshold, now).run();
-  return json(request, env, { box: { id: meta.last_row_id, threshold, rarity } });
+  const requestId = body.requestId ?? crypto.randomUUID();
+  if (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(requestId)) return json(request, env, { error: "bad-request-id" }, 400);
+  const now = Date.now();
+  const eligible = `NOT EXISTS (SELECT 1 FROM box_earn_receipts WHERE user_id = ?1 AND request_id = ?5)
+    AND NOT EXISTS (SELECT 1 FROM box_awards WHERE user_id = ?1 AND threshold = ?2 AND awarded_at > ?4)`;
+  const args = [user.id, threshold, now, now - MIN_EARN_GAP_MS, requestId];
+  const upgrade = Number.isInteger(body.upgrade) ? body.upgrade : null;
+  const receipt = "INSERT INTO box_earn_receipts (user_id, request_id, threshold, box_id, upgraded)";
+  const results = await env.DB.batch([
+    env.DB.prepare(`UPDATE box_awards SET threshold = ?2, awarded_at = ?3
+      WHERE user_id = ?1 AND id = ?6 AND opened_at IS NULL AND threshold < ?2 AND ${eligible}`).bind(...args, upgrade),
+    env.DB.prepare(`${receipt} SELECT ?, ?, ?, ?, 1 WHERE changes() = 1`).bind(user.id, requestId, threshold, upgrade),
+    env.DB.prepare(`INSERT INTO box_awards (user_id, threshold, awarded_at)
+      SELECT ?1, ?2, ?3 WHERE ${eligible}`).bind(...args),
+    env.DB.prepare(`${receipt} SELECT ?, ?, ?, last_insert_rowid(), 0 WHERE changes() = 1`).bind(user.id, requestId, threshold),
+    env.DB.prepare("SELECT box_id, threshold, upgraded FROM box_earn_receipts WHERE user_id = ? AND request_id = ?").bind(user.id, requestId)
+  ]);
+  const award = results.at(-1).results[0];
+  if (!award) return json(request, env, { error: "too-fast" }, 429);
+  if (award.threshold !== threshold) return json(request, env, { error: "request-id-conflict" }, 409);
+  return json(request, env, { box: { id: award.box_id, threshold, rarity }, upgraded: !!award.upgraded });
 }
 async function claimBonus(request, env) {
   const user = await authenticate(request, env);

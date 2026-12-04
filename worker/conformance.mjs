@@ -1,12 +1,9 @@
 import assert from "node:assert/strict";
 import { WebSocket } from "ws";
-const base = process.argv[2];
-if (!base) {
-  console.error("usage: node worker/conformance.mjs <ws-url>");
-  process.exit(2);
-}
+const base = process.argv[2] ?? "ws://127.0.0.1:8787/signal";
+const origin = process.argv[3] ?? "https://bounce.jam06452.uk";
 function open(joinCode) {
-  const ws = new WebSocket(joinCode ? `${base}?code=${joinCode}` : base), inbox = [], waiting = [];
+  const ws = new WebSocket(joinCode ? `${base}?code=${joinCode}` : base, { origin }), inbox = [], waiting = [];
   ws.on("message", (raw) => {
     const m = JSON.parse(raw);
     const w = waiting.shift();
@@ -71,13 +68,15 @@ await check("4 players: join order = seats, peers announced, signals routed by s
   assert.deepEqual(await h.next(), { type: "signal", from: 1, data: { n: 4 } });
   const late = await connect(code);
   late.json({ type: "join", code });
-  assert.deepEqual(await late.next(), { type: "error", reason: "room-full" });
+  assert.deepEqual(await late.next(), { type: "error", reason: "room-full", code });
 });
 await check("unknown or malformed code \u2192 no-such-room", async () => {
   for (const code of ["ZZZZ", "x", "abc!"]) {
     const g = await connect(code);
     g.json({ type: "join", code });
-    assert.deepEqual(await g.next(), { type: "error", reason: "no-such-room" });
+    const reply = await g.next();
+    assert.equal(reply.type, "error");
+    assert.equal(reply.reason, "no-such-room");
   }
 });
 await check("bad size, junk, wrong intent", async () => {
@@ -125,7 +124,7 @@ await check("started room survives players closing their sockets", async () => {
   await new Promise((r) => setTimeout(r, 100));
   const late = await connect(code);
   late.json({ type: "join", code });
-  assert.deepEqual(await late.next(), { type: "error", reason: "room-full" });
+  assert.deepEqual(await late.next(), { type: "error", reason: "room-full", code });
   g.json({ type: "signal", to: 0, data: { x: 1 } });
 });
 for (const ws of sockets) ws.terminate();

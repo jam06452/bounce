@@ -1,12 +1,12 @@
-const turn = import.meta.env.VITE_TURN_URL;
+const turn = import.meta.env?.VITE_TURN_URL;
 const BASE_ICE_SERVERS = [
   { urls: "stun:stun.l.google.com:19302" },
-  ...turn ? [{ urls: turn, username: import.meta.env.VITE_TURN_USERNAME, credential: import.meta.env.VITE_TURN_CREDENTIAL }] : []
+  ...turn ? [{ urls: turn, username: import.meta.env?.VITE_TURN_USERNAME, credential: import.meta.env?.VITE_TURN_CREDENTIAL }] : []
 ];
 let ICE_SERVERS = BASE_ICE_SERVERS;
 async function loadIceServers() {
   try {
-    const base = new URL(import.meta.env.VITE_SIGNALING_URL || `${location.protocol}//${location.host}/signal`);
+    const base = new URL(import.meta.env?.VITE_SIGNALING_URL || `${location.protocol}//${location.host}/signal`);
     base.protocol = base.protocol === "wss:" ? "https:" : base.protocol === "ws:" ? "http:" : base.protocol;
     base.pathname = "/turn";
     base.search = "";
@@ -17,7 +17,7 @@ async function loadIceServers() {
   }
 }
 const signalingUrl = ({ code: joinCode, quick, stale } = {}) => {
-  const url = new URL(import.meta.env.VITE_SIGNALING_URL || `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/signal`);
+  const url = new URL(import.meta.env?.VITE_SIGNALING_URL || `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/signal`);
   if (joinCode) url.searchParams.set("code", joinCode);
   if (quick) url.searchParams.set("quick", quick);
   if (stale) url.searchParams.set("stale", stale);
@@ -128,7 +128,7 @@ export function createNet() {
       case "peer-joined":
         players++;
         setState(lobbyState());
-        if (index < message.index) startPeer(message.index, true);
+        startPeer(message.index, true);
         return;
       case "signal":
         return onSignal(message.from, message.data);
@@ -146,42 +146,48 @@ export function createNet() {
     }
   }
   function startPeer(seat, offerer) {
-    const mine = session;
     const peer = { pc: new RTCPeerConnection({ iceServers: ICE_SERVERS }), channels: {}, queued: [], rtt: null };
     const { pc } = peer;
     peers.set(seat, peer);
-    pc.onicecandidate = (e) => e.candidate && signal(seat, { candidate: e.candidate });
+    const current = () => peers.get(seat) === peer;
+    pc.onicecandidate = (e) => current() && e.candidate && signal(seat, { candidate: e.candidate });
     pc.onconnectionstatechange = () => {
-      if (mine !== session) return;
+      if (!current()) return;
       if (pc.connectionState === "failed") fail(`Could not connect to player ${seat + 1}. A strict network may need a TURN relay.`);
       else if (pc.connectionState === "disconnected" && state === "connected") setState("reconnecting");
-      else if (pc.connectionState === "connected" && state === "reconnecting") setState("connected");
+      else if (state === "reconnecting" && [...peers.values()].every((p) => p.pc.connectionState === "connected")) setState("connected");
     };
     if (offerer) {
       wire(seat, peer, pc.createDataChannel("state", { ordered: false, maxRetransmits: 0 }));
       wire(seat, peer, pc.createDataChannel("events"));
-      pc.setLocalDescription().then(() => signal(seat, { description: pc.localDescription })).catch(() => fail("Handshake failed."));
+      sendDescription(seat, peer);
     } else pc.ondatachannel = (e) => wire(seat, peer, e.channel);
     return peer;
   }
+  async function sendDescription(seat, peer) {
+    try {
+      await peer.pc.setLocalDescription();
+      if (peers.get(seat) === peer) signal(seat, { description: peer.pc.localDescription });
+    } catch {
+      if (peers.get(seat) === peer) fail("Handshake failed.");
+    }
+  }
   async function onSignal(from, data) {
     if (!Number.isInteger(from) || from === index || !data) return;
+    let peer;
     try {
-      const peer = peers.get(from) ?? startPeer(from, false);
+      peer = peers.get(from) ?? startPeer(from, false);
       const { pc } = peer;
       if (data.description) {
         await pc.setRemoteDescription(data.description);
         for (const c of peer.queued.splice(0)) await pc.addIceCandidate(c);
-        if (data.description.type === "offer") {
-          await pc.setLocalDescription();
-          signal(from, { description: pc.localDescription });
-        }
+        if (data.description.type === "offer" && peers.get(from) === peer) await sendDescription(from, peer);
       } else if (data.candidate) {
         if (pc.remoteDescription) await pc.addIceCandidate(data.candidate);
         else peer.queued.push(data.candidate);
       }
     } catch {
-      fail("Handshake failed.");
+      if (!peer || peers.get(from) === peer) fail("Handshake failed.");
     }
   }
   function wire(seat, peer, channel) {
@@ -191,7 +197,7 @@ export function createNet() {
       if (mine === session) checkConnected();
     };
     channel.onclose = () => {
-      if (mine === session && state === "connected") {
+      if (mine === session && ["connected", "reconnecting"].includes(state)) {
         teardown();
         setState("error", "A player disconnected.");
       }

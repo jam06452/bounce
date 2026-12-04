@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { SKINS, MILESTONES, RARITIES, reachedMilestones, pickSkin, parseEquipped, rarityOf, rollRarity, DROP_TABLE, isFeedWorthy, DUPLICATE_BONUS, MAX_PENDING_BONUS } from "./skins.js";
+import { SKINS, MILESTONES, RARITIES, reachedMilestones, parseEquipped, rarityOf, rollRarity, DROP_TABLE, isFeedWorthy, DUPLICATE_BONUS, MAX_PENDING_BONUS } from "./skins.js";
 
 test("milestones map to rarities in order", () => {
   assert.deepEqual(MILESTONES.map((m) => m.threshold), [25, 50, 100, 250, 500]);
@@ -18,15 +18,6 @@ test("reachedMilestones", () => {
 test("every rarity has a ball and a paddle skin, with unique ids", () => {
   assert.equal(new Set(SKINS.map((s) => s.id)).size, SKINS.length);
   for (const rarity of RARITIES) for (const slot of ["ball", "paddle"]) assert.ok(SKINS.some((s) => s.rarity === rarity && s.slot === slot), `${rarity} ${slot}`);
-});
-
-test("pickSkin prefers unowned skins and flags duplicates", () => {
-  const pool = SKINS.filter((s) => s.rarity === "epic");
-  const owned = new Set(pool.slice(1).map((s) => s.id));
-  assert.deepEqual(pickSkin("epic", owned, () => 0.99), { skin: pool[0], duplicate: false });
-  const all = new Set(pool.map((s) => s.id));
-  assert.equal(pickSkin("epic", all).duplicate, true);
-  assert.equal(pickSkin("mythic", all), null);
 });
 
 test("parseEquipped drops junk and wrong-slot ids", () => {

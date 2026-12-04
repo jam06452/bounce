@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "test:signal": "node worker/conformance.mjs",
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",

@@ -86,13 +86,18 @@ export const auth = {
   },
   async api(path, init = {}) {
     if (!session) throw new Error("signed-out");
+    const caller = session;
     const res = await fetch(new URL(path, AUTH_URL), { ...init, headers: { ...init.headers, Authorization: `Bearer ${session.token}` } });
+    if (caller !== session) throw new Error("session-changed");
     if (res.status === 401) {
       session = null;
       persist();
       changed();
       throw new Error("signed-out");
     }
-    return res.json();
+    const body = await res.json();
+    if (caller !== session) throw new Error("session-changed");
+    if (!res.ok) throw Object.assign(new Error(body.error ?? "request-failed"), { status: res.status });
+    return body;
   }
 };

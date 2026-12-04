@@ -1,3 +1,4 @@
+import { createScoreQueue } from "./scoreQueue.js";
 import "./style.css";
 import { HandLandmarker, DrawingUtils } from "@mediapipe/tasks-vision";
 import { createIdleTimer } from "./idle.js";
@@ -523,7 +524,7 @@ window.addEventListener("bounce:matchstart", () => {
 });
 $("#go-again").addEventListener("click", () => window.dispatchEvent(new Event("bounce:again")));
 $("#go-home").addEventListener("click", () => {
-  const wasOnline = net.state === "connected";
+  const wasOnline = ["connected", "reconnecting"].includes(net.state);
   $("#gameover").hidden = true;
   menuOpen = true;
   renderNet();
@@ -850,14 +851,18 @@ async function playBoxOpening(rarity, request) {
   for (const snd of game.sound?.sounds ?? []) if (/^(bounce|woosh)/.test(snd.key)) snd.stop();
   stage.style.backgroundImage = `url(${bgUrl})`;
   stage.dataset.phase = "wait";
-  stage.dataset.rarity = rarity;
-  stage.querySelector(".bx-sub").innerHTML = `Unlock <b>${RARITY_LABEL(rarity)} Mystery Box</b>`;
+  const setBoxTier = (tier) => {
+    stage.dataset.rarity = tier;
+    stage.querySelector(".bx-sub").innerHTML = `Unlock <b>${RARITY_LABEL(tier)} Mystery Box</b>`;
+  };
+  setBoxTier(rarity);
   reel.style.transition = "none";
   reel.style.transform = "translateX(0)";
   reel.replaceChildren();
   stage.hidden = false;
   try {
     const [res] = await Promise.all([request(), loadArt(), loadClip(), ...Object.values(stingers).map(loadStinger)]);
+    setBoxTier(res.rarity);
     const skin = skinById(res.skin);
     const legendaries = SKINS.filter((sk) => sk.rarity === "legendary");
     const bait = skin.rarity !== "legendary" && Math.random() < NEAR_MISS_CHANCE ? legendaries[Math.floor(Math.random() * legendaries.length)] : null;
@@ -1191,7 +1196,7 @@ net.events.addEventListener("message", ({ detail: { channel, data, from } }) => 
 });
 net.events.addEventListener("status", (e) => {
   if (e.detail.state === "connected") announce();
-  else {
+  else if (e.detail.state !== "reconnecting") {
     teammates.clear();
     announced.clear();
   }
@@ -1200,21 +1205,51 @@ auth.events.addEventListener("change", () => {
   announced.clear();
   announce();
 });
-const pendingBest =  new Map();
+const scoreQueue = createScoreQueue(() => localStorage);
+try {
+  const legacy = JSON.parse(sessionStorage.getItem("bounce.pendingScores") ?? "[]");
+  let migrated = true;
+  for (const [, record] of legacy) {
+    if (record?.owner && Number.isSafeInteger(record.score)) {
+      if (!scoreQueue.add(record.owner, record.mode, record.team, record.score)) migrated = false;
+    }
+  }
+  if (migrated) sessionStorage.removeItem("bounce.pendingScores");
+} catch {}
 const remoteBests = new Map();
 let flushTimer = null;
+const sendingBest = new Set();
+function queueBest(mode, score, team) {
+  scoreQueue.add(auth.user.slackId, mode, team, score);
+}
 function flushBest(keepalive = false) {
   clearTimeout(flushTimer);
-  if (!auth.signedIn) return;
-  for (const [key, pending] of pendingBest) {
-    pendingBest.delete(key);
-    const { mode, score } = pending;
-    const body = { mode, score, ...mode > 1 && { team: pending.team ?? currentTeam() } };
-    auth.api("/api/score", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), keepalive }).then((res) => {
-      if (mode === 1 && Number.isFinite(res?.bestScore)) remoteBests.set(1, res.bestScore);
-      staleLeaderboard();
-    }, () => {
-      if (!pendingBest.has(key)) pendingBest.set(key, pending);
+  if (!auth.user) return;
+  for (const [key, pending] of scoreQueue.pending(auth.user.slackId)) {
+    if (sendingBest.has(key)) continue;
+    sendingBest.add(key);
+    const { mode, score, team } = pending;
+    auth.api("/api/score", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode, score, team }), keepalive
+    }).then((res) => {
+      if (!(res.bestScore >= score)) throw new Error("score-unconfirmed");
+      scoreQueue.remove(pending.keys);
+      if (pending.owner === auth.user?.slackId) {
+        remoteBests.set(mode, Math.max(remoteBests.get(mode) ?? 0, res.bestScore));
+        staleLeaderboard();
+      }
+    }).catch((error) => {
+      if (error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)) {
+        scoreQueue.remove([pending.highestKey]);
+        toast("Could not save this score");
+      }
+    }).finally(() => {
+      sendingBest.delete(key);
+      if (pending.owner === auth.user?.slackId && scoreQueue.pending(pending.owner).has(key)) {
+        clearTimeout(flushTimer);
+        flushTimer = setTimeout(flushBest, 5000);
+      }
     });
   }
 }
@@ -1232,7 +1267,7 @@ window.addEventListener("bounce:matchend", ({ detail: { mode, scores } }) => {
   }
   if (mode === 1 && score <= (remoteBests.get(1) ?? 0)) return;
   const team = mode > 1 ? currentTeam() : null;
-  pendingBest.set(`${mode}:${team ?? ""}`, { mode, score, team });
+  queueBest(mode, score, team);
   if (!auth.signedIn) return;
   clearTimeout(flushTimer);
   flushTimer = setTimeout(flushBest, 2e3);
@@ -1262,13 +1297,14 @@ window.addEventListener("bounce:milestone", ({ detail: { threshold } }) => {
   if (!auth.signedIn) return toast("Sign in to earn mystery boxes");
   boxChain = boxChain.then(async () => {
     const upgrade = rallyBox?.threshold < threshold ? rallyBox.id : void 0;
-    const send = () => auth.api("/api/box/earn", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ threshold, upgrade }) });
+    const requestId = crypto.getRandomValues(new Uint32Array(4)).join("-");
+    const send = () => auth.api("/api/box/earn", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ threshold, upgrade, requestId }) });
     try {
       let res;
       try {
         res = await send();
       } catch (e) {
-        if (e.message === "signed-out") throw e;
+        if (e.status || e.message === "signed-out" || e.message === "session-changed") throw e;
         res = await send();
       }
       if (!res.box) throw new Error(res.error ?? "failed");
@@ -1280,7 +1316,9 @@ window.addEventListener("bounce:milestone", ({ detail: { threshold } }) => {
     }
   });
 });
+window.addEventListener("online", () => flushBest());
 async function syncBest() {
+  flushBest();
   try {
     const me = await auth.api("/api/me");
     if (me.error) return;
@@ -1292,13 +1330,15 @@ async function syncBest() {
       if (remote > local) {
         saveBest(mode, remote);
         window.dispatchEvent(new CustomEvent("bounce:setbest", { detail: { mode, score: remote } }));
-      } else if (local > remote && mode === 1) pendingBest.set("1:", { mode, score: local, team: null });
+      } else if (local > remote && mode === 1) queueBest(mode, local, null);
     }
     flushBest();
   } catch {
   }
 }
 auth.events.addEventListener("change", () => {
+  remoteBests.clear();
+  for (const mode of MODES) window.dispatchEvent(new CustomEvent("bounce:setbest", { detail: { mode, score: loadBest(mode) } }));
   if (auth.signedIn) syncBest();
 });
 if (auth.signedIn) syncBest();

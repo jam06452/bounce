@@ -72,11 +72,3 @@ export function parseEquipped(raw) {
 }
 
 export const reachedMilestones = (rally) => MILESTONES.filter((m) => rally >= m.threshold).map((m) => m.threshold);
-
-export function pickSkin(rarity, owned, random = Math.random) {
-  const pool = SKINS.filter((s) => s.rarity === rarity);
-  if (!pool.length) return null;
-  const fresh = pool.filter((s) => !owned.has(s.id));
-  const from = fresh.length ? fresh : pool;
-  return { skin: from[Math.min(from.length - 1, Math.floor(random() * from.length))], duplicate: !fresh.length };
-}

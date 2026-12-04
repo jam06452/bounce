@@ -1,3 +1,4 @@
+import { auth } from "./auth.js";
 import Phaser from "phaser";
 import { net } from "./net.js";
 import ballUrl from "../assets/textures/ball.png";
@@ -23,7 +24,10 @@ const CATCH_SPEED = 24;
 const SEGMENTS = 32;
 const BALL = { radius: 18, gravity: 700, onlineGravity: 300, wallBounce: 0.85, paddleBounce: 0.9, maxSpeed: 1400, bounceDamping: 0.9, returnBoost: 1.05, heatReturns: 8, trailMax: 28 };
 export const MODES = [1, 2, 4];
-const bestKey = (mode) => mode === 1 ? "bounce.bestScore" : `bounce.bestScore.${mode}`;
+const bestKey = (mode) => {
+  const key = mode === 1 ? "bounce.bestScore" : `bounce.bestScore.${mode}`;
+  return auth.user ? `${key}.user.${auth.user.slackId}` : key;
+};
 export const loadBest = (mode) => {
   try {
     return Math.max(0, parseInt(localStorage.getItem(bestKey(mode)), 10) || 0);
@@ -54,7 +58,7 @@ export function setEquippedSkins(next) {
   equipped = { ball: next?.ball ?? null, paddle: next?.paddle ?? null };
 }
 const hueColor = (hue) => Phaser.Display.Color.HSVToRGB(((hue % 1) + 1) % 1, 0.55, 1).color;
-const currentMode = () => net.state === "connected" && MODES.includes(net.size) ? net.size : 1;
+const currentMode = () => ["connected", "reconnecting"].includes(net.state) && MODES.includes(net.size) ? net.size : 1;
 const RETURN_GAP_MS = 350;
 const WARN_LEAD_MS = 1200;
 const CATCH_REACH = 60;
@@ -181,6 +185,7 @@ class CourtScene extends Phaser.Scene {
     this.events.once("shutdown", () => window.removeEventListener("bounce:restart", this.onRestart));
     this.wasOnline = false;
     this.onStatus = () => {
+      if (net.state === "reconnecting") return;
       const online = net.state === "connected";
       if (online === this.wasOnline) return;
       this.wasOnline = online;
@@ -191,6 +196,7 @@ class CourtScene extends Phaser.Scene {
       if (e.detail.channel !== "events") return;
       if (m?.t === "roster") return this.onRoster(e.detail.from, m);
       if (m?.t === "again") return this.onAgainFrom(e.detail.from);
+      if (m?.t === "ball") return this.receiveBall(m);
       if (this.hasBall || this.phase !== "play") return;
       if (m?.t === "incoming" && m.cancel === true) {
         this.incoming = null;
@@ -200,23 +206,6 @@ class CourtScene extends Phaser.Scene {
         this.incoming = { edge: m.edge, x: Phaser.Math.Clamp(m.x, 0, 1) * court.width, y: Phaser.Math.Clamp(m.y, 0, 1) * court.height, arrival: performance.now() + Phaser.Math.Clamp(m.ms, 0, 1400) };
         return;
       }
-      if (m?.t !== "ball") return;
-      if (![m.x, m.y, m.vx, m.vy].every(Number.isFinite)) return;
-      const limit = (n) => Phaser.Math.Clamp(n, -BALL.maxSpeed, BALL.maxSpeed);
-      const unit = (n) => Phaser.Math.Clamp(n, 0, 1);
-      const entry = entryState({ edge: m.edge, x: unit(m.x), y: unit(m.y), vx: limit(m.vx), vy: limit(m.vy) }, court.width, court.height, BALL.radius);
-      if (!entry) return;
-      this.incoming = null;
-      this.held = false;
-      this.ball.setPosition(entry.x, entry.y);
-      this.velocity = { x: entry.vx, y: entry.vy };
-      this.onFloor = false;
-      this.hitSinceReceive = false;
-      const incoming = Number.isFinite(m.rally) ? Phaser.Math.Clamp(Math.floor(m.rally), 0, 99) : 0;
-      if (incoming < this.rally) this.endRally();
-      this.rally = incoming;
-      this.trail = [];
-      this.setHasBall(true);
     };
     net.events.addEventListener("status", this.onStatus);
     net.events.addEventListener("message", this.onNetMessage);
@@ -244,7 +233,7 @@ class CourtScene extends Phaser.Scene {
     };
     window.addEventListener("handinput", this.onHand);
     this.onSetBest = (e) => {
-      if (e.detail.mode === this.mode) this.best = Math.max(this.best, e.detail.score);
+      if (e.detail.mode === this.mode) this.best = e.detail.score;
     };
     window.addEventListener("bounce:setbest", this.onSetBest);
     if (import.meta.env.DEV) {
@@ -299,6 +288,7 @@ class CourtScene extends Phaser.Scene {
     this.online = this.mode > 1;
     this.seat = this.online ? net.index : 0;
     this.roster = freshRoster(this.online ? net.size : 1);
+    this.pendingHandoff = null;
     this.again = new Set();
     this.held = false;
     this.incoming = null;
@@ -334,9 +324,38 @@ class CourtScene extends Phaser.Scene {
     if (this.again.size >= this.roster.length) return this.startMatch();
     window.dispatchEvent(new CustomEvent("bounce:again-state", { detail: { pressed: this.again.has(this.seat), waiting: this.roster.length - this.again.size } }));
   }
+  receiveBall(m) {
+    const early = this.phase === "countdown" && this.online && this.seat !== 0;
+    if (this.hasBall || (!early && this.phase !== "play")) return;
+    if (![m.x, m.y, m.vx, m.vy].every(Number.isFinite)) return;
+    const limit = (n) => Phaser.Math.Clamp(n, -BALL.maxSpeed, BALL.maxSpeed);
+    const unit = (n) => Phaser.Math.Clamp(n, 0, 1);
+    const entry = entryState({ edge: m.edge, x: unit(m.x), y: unit(m.y), vx: limit(m.vx), vy: limit(m.vy) }, court.width, court.height, BALL.radius);
+    if (!entry) return;
+    if (early) {
+      this.pendingHandoff ??= m;
+      return;
+    }
+    this.incoming = null;
+    this.held = false;
+    this.ball.setPosition(entry.x, entry.y);
+    this.velocity = { x: entry.vx, y: entry.vy };
+    this.onFloor = false;
+    this.hitSinceReceive = false;
+    const incoming = Number.isSafeInteger(m.rally) && m.rally >= 0 ? m.rally : 0;
+    if (incoming < this.rally) this.endRally();
+    this.rally = incoming;
+    this.trail = [];
+    this.setHasBall(true);
+  }
   beginPlay() {
     this.phase = "play";
     if (!this.online || this.seat === 0) this.launch();
+    else if (this.pendingHandoff) {
+      const handoff = this.pendingHandoff;
+      this.pendingHandoff = null;
+      this.receiveBall(handoff);
+    }
   }
   endMatch() {
     this.phase = "over";
@@ -428,6 +447,7 @@ class CourtScene extends Phaser.Scene {
     this.trackingHint.setPosition(x, y);
   }
   update(_time, delta) {
+    if (net.state === "reconnecting") return;
     const clock = performance.now();
     const dt = clock < this.freezeUntil ? 0 : Math.min(delta, 33) / 1e3;
     if (!this.online && menuOpen && this.phase !== "attract") this.startMatch();
