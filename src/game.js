@@ -11,7 +11,6 @@ import woosh1Url from '../assets/audio/Woosh1.wav'
 import woosh2Url from '../assets/audio/Woosh2.wav'
 import woosh3Url from '../assets/audio/Woosh3.wav'
 import { exitTarget, entryState } from './topology.js'
-import { LOGS } from './logs.js'
 
 const WIDTH = 800, HEIGHT = 450
 const PADDLE = { length: 180, thickness: 24 }
@@ -65,7 +64,6 @@ class CourtScene extends Phaser.Scene {
     this.load.image('bg', bgUrl)
     this.load.image('ball', ballUrl)
     this.load.image('log', logUrl)
-    Object.entries(LOGS).forEach(([n, url]) => this.load.image(`log-${n}`, url))
     this.load.audio('music', musicUrl)
     BOUNCE_KEYS.forEach((k, i) => this.load.audio(k, [bounce1Url, bounce2Url, bounce3Url][i]))
     WOOSH_KEYS.forEach((k, i) => this.load.audio(k, [woosh1Url, woosh2Url, woosh3Url][i]))
@@ -80,9 +78,9 @@ class CourtScene extends Phaser.Scene {
     this.sound.play('music', { loop: true, volume: 0.5 })
     this.add.image(WIDTH / 2, HEIGHT / 2, 'bg').setDisplaySize(WIDTH, HEIGHT)
     // Slice the log texture so it can bend along the paddle's curve.
-    for (const k of ['log', ...Object.keys(LOGS).map(n => `log-${n}`)]) {
-      const logTex = this.textures.get(k), src = logTex.getSourceImage()
-      for (let i = 0; i < SEGMENTS; i++) logTex.add(`s${i}`, 0, Math.floor(i * src.width / SEGMENTS), 0, Math.ceil(src.width / SEGMENTS) + 1, src.height)
+    const logTex = this.textures.get('log'), src = logTex.getSourceImage()
+    for (let i = 0; i < SEGMENTS; i++) {
+      logTex.add(`s${i}`, 0, Math.floor(i * src.width / SEGMENTS), 0, Math.ceil(src.width / SEGMENTS) + 1, src.height)
     }
     this.logSprites = Array.from({ length: SEGMENTS }, (_, i) => this.add.image(0, 0, 'log', `s${i}`).setVisible(false))
     this.target = null
@@ -197,11 +195,9 @@ class CourtScene extends Phaser.Scene {
 
     const world = points.map(p => ({ x: p.x + cx, y: p.y + cy }))
     const segLen = PADDLE.length / SEGMENTS
-    const r = this.rally || 0
-    const key = r >= 500 ? 'log-legendary' : r >= 250 ? 'log-epic' : r >= 100 ? 'log-rare' : r >= 50 ? 'log-uncommon' : r >= 25 ? 'log-common' : 'log'
     this.logSprites.forEach((spr, i) => {
       const a = world[i], b = world[i + 1]
-      spr.setTexture(key, `s${i}`).setPosition((a.x + b.x) / 2, (a.y + b.y) / 2).setRotation(Math.atan2(b.y - a.y, b.x - a.x))
+      spr.setPosition((a.x + b.x) / 2, (a.y + b.y) / 2).setRotation(Math.atan2(b.y - a.y, b.x - a.x))
         .setDisplaySize(segLen + 1, LOG_HEIGHT).setVisible(true)
     })
 
@@ -258,7 +254,6 @@ class CourtScene extends Phaser.Scene {
       ball.x = c.x + nx * reach; ball.y = c.y + ny * reach // push out of the paddle
       const rel = (v.x - this.paddleVelocity.x) * nx + (v.y - this.paddleVelocity.y) * ny
       if (rel < -60) this.sfx(BOUNCE_KEYS, Math.min(1, 0.4 + -rel / 800))
-      if (rel < -60) this.rally = (this.rally || 0) + 1
       if (rel < 0) { v.x -= (1 + BALL.paddleBounce) * rel * nx; v.y -= (1 + BALL.paddleBounce) * rel * ny }
       return false
     }
@@ -281,7 +276,6 @@ class CourtScene extends Phaser.Scene {
     }
     if (ball.y > HEIGHT - r) {
       ball.y = HEIGHT - r; v.y = -Math.abs(v.y) * BALL.wallBounce
-      this.rally = 0
       if (Math.abs(v.y) < 40) v.y = 0 // settle instead of jittering forever
     }
   }
