@@ -52,8 +52,23 @@ export const SKINS = [
   { id: "ball-prism", slot: "ball", rarity: "legendary", name: "Prism", rainbow: true, glow: 0xffffff },
   { id: "ball-supernova", slot: "ball", rarity: "legendary", name: "Supernova", tint: 0xfff4c2, trail: 0xffe066, glow: 0xffe066 },
   { id: "paddle-aurora", slot: "paddle", rarity: "legendary", name: "Aurora", rainbow: true },
-  { id: "paddle-starlog", slot: "paddle", rarity: "legendary", name: "Starlog", tint: 0xfff4c2, glow: 0xffe066 }
+  { id: "paddle-starlog", slot: "paddle", rarity: "legendary", name: "Starlog", tint: 0xfff4c2, glow: 0xffe066 },
+
+  { id: "ball-hedgehog", slot: "ball", rarity: "common", name: "Hedgehog", artwork: true, weight: 3 },
+  { id: "paddle-bark", slot: "paddle", rarity: "common", name: "Bark", artwork: true, weight: 3 },
+  { id: "ball-leaf-crown", slot: "ball", rarity: "uncommon", name: "Leaf Crown", artwork: true, weight: 3 },
+  { id: "paddle-garland", slot: "paddle", rarity: "uncommon", name: "Garland", artwork: true, weight: 3 },
+  { id: "ball-snow-day", slot: "ball", rarity: "rare", name: "Snow Day", artwork: true, weight: 3 },
+  { id: "paddle-clover", slot: "paddle", rarity: "rare", name: "Clover", artwork: true, weight: 3 },
+  { id: "ball-sapphire-crown", slot: "ball", rarity: "epic", name: "Sapphire Crown", artwork: true, weight: 3 },
+  { id: "paddle-wildflower", slot: "paddle", rarity: "epic", name: "Wildflower", artwork: true, weight: 3 },
+  { id: "ball-golden-crown", slot: "ball", rarity: "legendary", name: "Golden Crown", artwork: true, weight: 3 },
+  { id: "paddle-gold-chain", slot: "paddle", rarity: "legendary", name: "Gold Chain", artwork: true, weight: 3 }
 ];
+export const DROP_POOLS = Object.fromEntries(RARITIES.map((rarity) => [
+  rarity,
+  SKINS.filter((skin) => skin.rarity === rarity).flatMap((skin) => Array(skin.weight ?? 1).fill(skin.id))
+]));
 export const skinById = (id) => SKINS.find((s) => s.id === id) ?? null;
 export const SLOTS = ["ball", "paddle"];
 

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { SKINS, MILESTONES, RARITIES, reachedMilestones, parseEquipped, rarityOf, rollRarity, DROP_TABLE, isFeedWorthy, DUPLICATE_BONUS, MAX_PENDING_BONUS } from "./skins.js";
+import { readdirSync } from "node:fs";
+import { SKINS, MILESTONES, RARITIES, reachedMilestones, parseEquipped, rarityOf, rollRarity, DROP_TABLE, DROP_POOLS, isFeedWorthy, DUPLICATE_BONUS, MAX_PENDING_BONUS } from "./skins.js";
 
 test("milestones map to rarities in order", () => {
   assert.deepEqual(MILESTONES.map((m) => m.threshold), [25, 50, 100, 250, 500]);
@@ -24,6 +25,14 @@ test("parseEquipped drops junk and wrong-slot ids", () => {
   assert.deepEqual(parseEquipped(null), { ball: null, paddle: null });
   assert.deepEqual(parseEquipped("nope"), { ball: null, paddle: null });
   assert.deepEqual(parseEquipped(JSON.stringify({ ball: "ball-ice", paddle: "ball-ice" })), { ball: "ball-ice", paddle: null });
+});
+
+test("illustrated skins have matching assets and triple weight in their rarity", () => {
+  const files = readdirSync(new URL("../assets/textures/skins/", import.meta.url));
+  assert.deepEqual(files.sort(), SKINS.filter((skin) => skin.artwork).map((skin) => `${skin.id}.webp`).sort());
+  for (const skin of SKINS) {
+    assert.equal(DROP_POOLS[skin.rarity].filter((id) => id === skin.id).length, skin.artwork ? 3 : 1, skin.id);
+  }
 });
 
 test("duplicate bonus covers every rarity and can never reach the first milestone", () => {

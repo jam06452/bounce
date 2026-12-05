@@ -1,6 +1,6 @@
 import * as oauth from "oauth4webapi";
 import { refreshDisplayName } from "./names.js";
-import { MILESTONES, rarityOf, SKINS, rollRarity, parseEquipped, skinById, SLOTS, DUPLICATE_BONUS, MAX_PENDING_BONUS, WELCOME_BOXES, isFeedWorthy } from "../../src/skins.js";
+import { MILESTONES, rarityOf, SKINS, DROP_POOLS, rollRarity, parseEquipped, skinById, SLOTS, DUPLICATE_BONUS, MAX_PENDING_BONUS, WELCOME_BOXES, isFeedWorthy } from "../../src/skins.js";
 const ISSUER = new URL("https://auth.hackclub.com");
 const SCOPE = "openid slack_id";
 const SESSION_TTL_MS = 24 * 60 * 60 * 1e3;
@@ -149,10 +149,9 @@ async function openBox(request, env, ctx) {
   const body = await request.json().catch(() => null);
   const id = body?.id;
   if (!Number.isInteger(id)) return json(request, env, { error: "bad-box" }, 400);
-  const pools = Object.fromEntries(MILESTONES.map(({ threshold, rarity }) => {
-    const drop = rollRarity(rarity);
-    return [threshold, SKINS.filter((skin) => skin.rarity === drop).map((skin) => skin.id)];
-  }));
+  const pools = Object.fromEntries(MILESTONES.map(({ threshold, rarity }) => [
+    threshold, DROP_POOLS[rollRarity(rarity)]
+  ]));
   const bonuses = Object.fromEntries(SKINS.map((skin) => [skin.id, DUPLICATE_BONUS[skin.rarity]]));
   const now = Date.now();
   const [claim, , , , receipt] = await env.DB.batch([

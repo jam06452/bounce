@@ -11,7 +11,8 @@ import ballUrl from "../assets/textures/ball.png";
 import logUrl from "../assets/textures/log.png";
 import { createGame, loadBest, saveBest, setEquippedSkins, setPendingBonus, setBonusClaimer, setMenuOpen, MODES, HAND_GAIN, courtRect } from "./game.js";
 import { createMouseInput } from "./mouseInput.js";
-import { SKINS, SLOTS, MILESTONES, RARITIES, skinById } from "./skins.js";
+import { SKINS, SLOTS, MILESTONES, RARITIES, DROP_POOLS, skinById } from "./skins.js";
+import { skinArtwork } from "./skin-artwork.js";
 import { volume, volumeEvents, setVolume, CHANNELS, caseOpen, master, setMuted } from "./volume.js";
 import { net } from "./net.js";
 import { auth } from "./auth.js";
@@ -583,7 +584,11 @@ function renderLocker() {
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const REDUCED_MOTION = matchMedia("(prefers-reduced-motion: reduce)");
-const ART = { ball: { url: ballUrl }, paddle: { url: logUrl } };
+const ART = {
+  ball: { url: ballUrl },
+  paddle: { url: logUrl },
+  ...Object.fromEntries(Object.entries(skinArtwork).map(([id, url]) => [id, { url }]))
+};
 const artCache = new Map();
 const hex = (n) => "#" + n.toString(16).padStart(6, "0");
 // DEBUG: temporary. Lists frames where the reel's clock or speed jumps.
@@ -610,9 +615,10 @@ const loadArt = async () => {
     a.img.src = a.url;
   })));
   // Build every skin's display art once up front, so opening a box doesn't stall while it's drawn.
-  for (const sk of SKINS) if (!artCache.has(sk.id)) skinArt(sk);
+  for (const sk of SKINS) if (!sk.artwork && !artCache.has(sk.id)) skinArt(sk);
 };
 function skinArt(skin) {
+  if (skinArtwork[skin.id]) return artImage(skin, skinArtwork[skin.id]);
   if (artCache.has(skin.id)) return artImage(skin, artCache.get(skin.id));
   const { img } = ART[skin.slot];
   const w = img.naturalWidth || 1, h = img.naturalHeight || 1;
@@ -730,7 +736,12 @@ function reelTile(skin) {
 function randomFiller() {
   const weights = { common: 50, uncommon: 25, rare: 14, epic: 8, legendary: 3 };
   let r = Math.random() * 100;
-  for (const sk of SKINS.slice().sort(() => Math.random() - 0.5)) if ((r -= weights[sk.rarity] / SKINS.filter((x) => x.rarity === sk.rarity).length) <= 0) return sk;
+  for (const [rarity, weight] of Object.entries(weights)) {
+    if ((r -= weight) < 0) {
+      const pool = DROP_POOLS[rarity];
+      return skinById(pool[Math.floor(Math.random() * pool.length)]);
+    }
+  }
   return SKINS[0];
 }
 const NEAR_MISS_CHANCE = 0.25;

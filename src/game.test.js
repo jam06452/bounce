@@ -12,6 +12,7 @@ test("a countdown handoff enters play once and preserves its rally", async (t) =
       let source;
       if (id === "phaser") source = renderer;
       else if (id === "./auth.js") source = "export const auth = { user: null }";
+      else if (id === "./skin-artwork.js") source = "export const skinArtwork = {}";
       else if (/\.(png|wav)$/.test(id)) source = 'export default ""';
       else return next(id, context);
       return { url: "data:text/javascript," + encodeURIComponent(source), shortCircuit: true };
